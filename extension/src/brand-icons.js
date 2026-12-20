@@ -101,7 +101,10 @@ const BRANDS = [
     match: /\bdashlane\b/,
     bg: 'rgba(45, 212, 191, 0.15)',
     fg: '#4fd8c4',
-    text: 'D',
+    paths: [
+      ['path', { d: 'M6 5h6.2a6.8 6.8 0 0 1 0 14H6V5z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linejoin': 'round' }],
+      ['path', { d: 'M9.5 9.2h2.4a2.8 2.8 0 0 1 0 5.6H9.5V9.2z', fill: 'currentColor', stroke: 'none' }],
+    ],
   },
   {
     match: /\bfirefox\b|about:logins/,
@@ -213,7 +216,9 @@ const BRANDS = [
     match: /\bnetflix\b/,
     bg: 'rgba(229, 9, 20, 0.18)',
     fg: '#ef4444',
-    text: 'N',
+    paths: [
+      ['path', { d: 'M7.2 4h2.6l4.4 10.6V4h2.6v16h-2.6L9.8 9.4V20H7.2V4z', fill: 'currentColor', stroke: 'none' }],
+    ],
   },
   {
     match: /\bsteam\b|steampowered/,
@@ -303,7 +308,166 @@ const BRANDS = [
     match: /\bmullvad\b/,
     bg: 'rgba(255, 205, 0, 0.16)',
     fg: '#facc15',
-    text: 'M',
+    paths: [
+      ['path', { d: 'M4.5 19V5.5L12 13l7.5-7.5V19', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.1', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+      ['circle', { cx: '12', cy: '17.5', r: '1.5', fill: 'currentColor', stroke: 'none' }],
+    ],
+  },
+  {
+    match: /\bgitlab\b/,
+    bg: 'rgba(252, 109, 38, 0.18)',
+    fg: '#fb923c',
+    paths: [
+      ['path', { d: 'M12 20L4 12.6l2.4-7.6L9 11h6l2.6-6 2.4 7.6L12 20z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linejoin': 'round' }],
+    ],
+  },
+  {
+    match: /\b(anthropic|claude)\b/,
+    bg: 'rgba(217, 119, 87, 0.18)',
+    fg: '#e69573',
+    paths: [
+      ['path', { d: 'M12 3.5v17M3.5 12h17M6 6l12 12M18 6L6 18', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round' }],
+    ],
+  },
+  {
+    match: /\bstripe\b/,
+    bg: 'rgba(99, 91, 255, 0.18)',
+    fg: '#818cf8',
+    paths: [
+      ['path', { d: 'M15.2 8.2c0-.9-.9-1.5-2.6-1.5-1.9 0-3.4.7-3.4 2.1 0 2.7 6.3 1.9 6.3 5.7 0 2.3-1.9 3.6-4.7 3.6-1.7 0-3.3-.4-4.3-1v-2.6c1 .7 2.5 1.2 4.1 1.2 1.3 0 2.1-.5 2.1-1.4 0-2.6-6.2-1.7-6.2-5.6 0-2.4 1.8-3.9 4.5-3.9 1.6 0 3 .4 4.2 1v2.4z', fill: 'currentColor', stroke: 'none' }],
+    ],
+  },
+  {
+    match: /\bslack\b/,
+    bg: 'rgba(74, 21, 75, 0.28)',
+    fg: '#e879f9',
+    paths: [
+      ['line', { x1: '9.5', y1: '4.5', x2: '9.5', y2: '19.5', stroke: '#36c5f0', 'stroke-width': '2', 'stroke-linecap': 'round' }],
+      ['line', { x1: '14.5', y1: '4.5', x2: '14.5', y2: '19.5', stroke: '#2eb67d', 'stroke-width': '2', 'stroke-linecap': 'round' }],
+      ['line', { x1: '4.5', y1: '9.5', x2: '19.5', y2: '9.5', stroke: '#ecb22e', 'stroke-width': '2', 'stroke-linecap': 'round' }],
+      ['line', { x1: '4.5', y1: '14.5', x2: '19.5', y2: '14.5', stroke: '#e01e5a', 'stroke-width': '2', 'stroke-linecap': 'round' }],
+    ],
+  },
+  {
+    match: /\bvercel\b/,
+    bg: 'rgba(241, 245, 249, 0.12)',
+    fg: '#f8fafc',
+    paths: [
+      ['polygon', { points: '12,4.5 20.5,19 3.5,19', fill: 'currentColor', stroke: 'none' }],
+    ],
+  },
+  {
+    match: /\bfigma\b/,
+    bg: 'rgba(162, 89, 255, 0.16)',
+    fg: '#c084fc',
+    paths: [
+      ['rect', { x: '7', y: '3.5', width: '5', height: '5.5', rx: '2.5', fill: '#f24e1e', stroke: 'none' }],
+      ['rect', { x: '12', y: '3.5', width: '5', height: '5.5', rx: '2.5', fill: '#ff7262', stroke: 'none' }],
+      ['rect', { x: '7', y: '9', width: '5', height: '5.5', rx: '2.5', fill: '#a259ff', stroke: 'none' }],
+      ['circle', { cx: '14.5', cy: '11.75', r: '2.75', fill: '#1abcfe', stroke: 'none' }],
+      ['rect', { x: '7', y: '14.5', width: '5', height: '5.5', rx: '2.5', fill: '#0acf83', stroke: 'none' }],
+    ],
+  },
+  {
+    match: /\bnotion\b/,
+    bg: 'rgba(241, 245, 249, 0.12)',
+    fg: '#f1f5f9',
+    paths: [
+      ['rect', { x: '4.5', y: '4.5', width: '15', height: '15', rx: '2.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+      ['path', { d: 'M8.5 15.5v-7l7 7v-7', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+    ],
+  },
+  {
+    match: /\blinear\b/,
+    bg: 'rgba(94, 106, 210, 0.18)',
+    fg: '#818cf8',
+    paths: [
+      ['circle', { cx: '12', cy: '12', r: '8.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+      ['path', { d: 'M6 14.5L9.5 18M7.5 11.5L12.5 16.5M9.5 8.5L15.5 14.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round' }],
+    ],
+  },
+  {
+    match: /\btailscale\b/,
+    bg: 'rgba(148, 163, 184, 0.16)',
+    fg: '#e2e8f0',
+    paths: [
+      ['circle', { cx: '7', cy: '7', r: '1.6', fill: 'currentColor', opacity: '0.45', stroke: 'none' }],
+      ['circle', { cx: '12', cy: '7', r: '1.6', fill: 'currentColor', opacity: '0.45', stroke: 'none' }],
+      ['circle', { cx: '17', cy: '7', r: '1.6', fill: 'currentColor', opacity: '0.45', stroke: 'none' }],
+      ['circle', { cx: '7', cy: '12', r: '1.6', fill: 'currentColor', stroke: 'none' }],
+      ['circle', { cx: '12', cy: '12', r: '1.6', fill: 'currentColor', stroke: 'none' }],
+      ['circle', { cx: '17', cy: '12', r: '1.6', fill: 'currentColor', stroke: 'none' }],
+      ['circle', { cx: '7', cy: '17', r: '1.6', fill: 'currentColor', opacity: '0.45', stroke: 'none' }],
+      ['circle', { cx: '12', cy: '17', r: '1.6', fill: 'currentColor', stroke: 'none' }],
+      ['circle', { cx: '17', cy: '17', r: '1.6', fill: 'currentColor', opacity: '0.45', stroke: 'none' }],
+    ],
+  },
+  {
+    match: /\bdocker\b/,
+    bg: 'rgba(13, 183, 237, 0.16)',
+    fg: '#38bdf8',
+    paths: [
+      ['rect', { x: '6', y: '9.5', width: '2.5', height: '2.5', fill: 'currentColor', stroke: 'none' }],
+      ['rect', { x: '9.5', y: '9.5', width: '2.5', height: '2.5', fill: 'currentColor', stroke: 'none' }],
+      ['rect', { x: '13', y: '9.5', width: '2.5', height: '2.5', fill: 'currentColor', stroke: 'none' }],
+      ['rect', { x: '9.5', y: '6.2', width: '2.5', height: '2.5', fill: 'currentColor', stroke: 'none' }],
+      ['path', { d: 'M3.5 13.5h15.2c1.2 0 1.8-.8 2.1-1.5-.8-.5-1.7-.4-2.1 0 .2-1.1-.3-2-1-2.5-.5.8-.7 1.8-.3 2.5H3.5c0 4 2.8 6.8 7.5 6.8 4.4 0 7.6-2.2 8.7-5.3', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+    ],
+  },
+  {
+    match: /\bsignal\b/,
+    bg: 'rgba(58, 118, 240, 0.18)',
+    fg: '#60a5fa',
+    paths: [
+      ['circle', { cx: '12', cy: '12', r: '7.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-dasharray': '3.5 2.5' }],
+      ['path', { d: 'M12 7a5 5 0 1 0 2.8 9.1L17 16.7l-.6-2.2A5 5 0 0 0 12 7z', fill: 'currentColor', stroke: 'none' }],
+    ],
+  },
+  {
+    match: /\bepic\s*games\b|epicgames\.com/,
+    bg: 'rgba(226, 232, 240, 0.14)',
+    fg: '#e2e8f0',
+    paths: [
+      ['path', { d: 'M5.5 3.5h13v13L12 20.5 5.5 16.5v-13z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linejoin': 'round' }],
+      ['path', { d: 'M9.5 8h5M9.5 11.5h4M9.5 15h5M9.5 8v7', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round' }],
+    ],
+  },
+  {
+    match: /\bnextcloud\b/,
+    bg: 'rgba(0, 130, 201, 0.18)',
+    fg: '#38bdf8',
+    paths: [
+      ['circle', { cx: '6.5', cy: '12', r: '2.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+      ['circle', { cx: '12', cy: '12', r: '3.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+      ['circle', { cx: '17.5', cy: '12', r: '2.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+    ],
+  },
+  {
+    match: /\b(tuta|tutanota)\b/,
+    bg: 'rgba(132, 0, 16, 0.24)',
+    fg: '#f87171',
+    paths: [
+      ['rect', { x: '4', y: '5.5', width: '16', height: '13', rx: '2.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+      ['path', { d: 'M5 7l7 5.5L19 7', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+    ],
+  },
+  {
+    match: /\bfastmail\b/,
+    bg: 'rgba(59, 130, 246, 0.18)',
+    fg: '#60a5fa',
+    paths: [
+      ['path', { d: 'M4 7.5L12 13l8-5.5V17a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17V7.5z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linejoin': 'round' }],
+      ['path', { d: 'M4 7.5A1.5 1.5 0 0 1 5.5 6h13A1.5 1.5 0 0 1 20 7.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+    ],
+  },
+  {
+    match: /\bcoinbase\b/,
+    bg: 'rgba(0, 82, 255, 0.2)',
+    fg: '#60a5fa',
+    paths: [
+      ['circle', { cx: '12', cy: '12', r: '8.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '2' }],
+      ['path', { d: 'M14.8 9.2a4 4 0 1 0 0 5.6', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }],
+    ],
   },
   {
     match: /\bhepsiburada\b/,
@@ -333,19 +497,31 @@ const BRANDS = [
     match: /\blinkedin\b/,
     bg: 'rgba(10, 102, 194, 0.2)',
     fg: '#60a5fa',
-    text: 'in',
+    paths: [
+      ['rect', { x: '4', y: '4', width: '16', height: '16', rx: '3', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8' }],
+      ['circle', { cx: '8.5', cy: '8.5', r: '1', fill: 'currentColor', stroke: 'none' }],
+      ['line', { x1: '8.5', y1: '11', x2: '8.5', y2: '16', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round' }],
+      ['path', { d: 'M12 16v-5m0 1.8a2 2 0 0 1 3.8.7V16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+    ],
   },
   {
-    match: /\bamazon\b/,
+    match: /\b(amazon|aws)\b/,
     bg: 'rgba(255, 153, 0, 0.18)',
     fg: '#fbbf24',
-    text: 'a',
+    paths: [
+      ['path', { d: 'M5.5 15.2c3.8 2.4 9.2 2.4 13 0', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round' }],
+      ['path', { d: 'M16.5 14l2.4 1-.6 2.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+      ['path', { d: 'M8.5 11.5l3.5-5.5 3.5 5.5M9.8 9.8h4.4', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+    ],
   },
   {
     match: /\bpaypal\b/,
     bg: 'rgba(0, 112, 186, 0.2)',
     fg: '#38bdf8',
-    text: 'P',
+    paths: [
+      ['path', { d: 'M8 19l1.8-13h5.2a3.2 3.2 0 0 1 0 6.4H11', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.9', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+      ['path', { d: 'M11 19l1.2-8.5h3.8a2.5 2.5 0 0 1 0 5h-3', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', opacity: '0.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
+    ],
   },
 ];
 

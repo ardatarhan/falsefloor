@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17171d"/>
+      <stop offset="100%" stop-color="#0b0b0e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5c787" stop-opacity="0.48"/>
+      <stop offset="50%" stop-color="#c9a45c" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#8a6c34" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="topSlab" x1="28" y1="24" x2="100" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#edd39a"/>
+      <stop offset="55%" stop-color="#d4af67"/>
+      <stop offset="100%" stop-color="#b58b42"/>
+    </linearGradient>
+    <linearGradient id="topEdge" x1="24" y1="54" x2="104" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9c7532"/>
+      <stop offset="100%" stop-color="#6e501f"/>
+    </linearGradient>
+    <linearGradient id="lowerSlab" x1="28" y1="74" x2="100" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c9a45c" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#7c5d26" stop-opacity="0.85"/>
+    </linearGradient>
+    <radialGradient id="chamberGlow" cx="50%" cy="62%" r="36%">
+      <stop offset="0%" stop-color="#f2d594" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#d1b074" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- App tile -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="url(#rim)" stroke-width="2.5"/>
+  <rect x="10" y="10" width="108" height="108" rx="22" stroke="#ffffff" stroke-opacity="0.04" stroke-width="1"/>
+
+  <!-- Subtle hidden-compartment glow -->
+  <ellipse cx="64" cy="78" rx="38" ry="20" fill="url(#chamberGlow)"/>
+
+  <!-- Lower concealed vault floor (the "false floor" compartment) -->
+  <path d="M26 78 L64 98 L102 78 L102 86.5 L64 106.5 L26 86.5 Z" fill="url(#lowerSlab)"/>
+  <path d="M26 78 L64 98 L102 78" stroke="#f3dca4" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Middle reveal seam (hidden slot gap) -->
+  <path d="M35 69.5 L64 85 L93 69.5" stroke="#d4af67" stroke-opacity="0.52" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Upper floor slab thickness -->
+  <path d="M22 49 L64 71 L106 49 L106 56.5 L64 78.5 L22 56.5 Z" fill="url(#topEdge)"/>
+
+  <!-- Upper floor slab top face -->
+  <path d="M64 27 L106 49 L64 71 L22 49 Z" fill="url(#topSlab)"/>
+  <path d="M64 27 L106 49 L64 71 L22 49 Z" stroke="#fff3d6" stroke-opacity="0.45" stroke-width="1.2" stroke-linejoin="round"/>
+
+  <!-- Minimal recessed keyhole on the lifted floor slab -->
+  <ellipse cx="64" cy="46.5" rx="7.2" ry="4.4" fill="#101014"/>
+  <path d="M60.5 48.2 L67.5 48.2 L65.8 57.2 L62.2 57.2 Z" fill="#101014"/>
+</svg>

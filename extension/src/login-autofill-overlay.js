@@ -233,12 +233,12 @@
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     const p1 = document.createElementNS(SVG_NS, 'path');
-    p1.setAttribute('d', 'M5.5 4h13L20 7.5 16.5 20h-9L4 7.5 5.5 4z');
-    const c1 = document.createElementNS(SVG_NS, 'circle');
-    c1.setAttribute('cx', '12');
-    c1.setAttribute('cy', '10.5');
-    c1.setAttribute('r', '1.8');
-    svg.append(p1, c1);
+    p1.setAttribute('d', 'M12 3.5L20.5 8L12 12.5L3.5 8Z');
+    const p2 = document.createElementNS(SVG_NS, 'path');
+    p2.setAttribute('d', 'M3.5 13L12 17.5L20.5 13');
+    const p3 = document.createElementNS(SVG_NS, 'path');
+    p3.setAttribute('d', 'M6.5 17.8L12 20.7L17.5 17.8');
+    svg.append(p1, p2, p3);
     emblem.appendChild(svg);
 
     const bName = document.createElement('span');

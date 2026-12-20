@@ -1,4 +1,8 @@
-# Falsefloor
+<p align="center">
+  <img src="extension/icons/logo.svg" alt="Falsefloor logo" width="84" height="84" />
+</p>
+
+<h1 align="center">Falsefloor</h1>
 
 **Falsefloor** is a zero-network, local-only browser vault extension (Firefox MV3 & Chromium MV3) with a cross-platform Native Messaging Host for macOS, Windows, and Linux. It stores passwords, RFC 6238 TOTP 2FA codes, ES256 passkeys, secure notes, encrypted bookmarks, browser cookies/sessions, and browsing history inside a single fixed-size **2 MB dual-slot encrypted container** (`vault.bin`) inspired by VeraCrypt's hidden volumes.
 
