@@ -201,7 +201,15 @@ def run_touchid(args, stdin_text=None, stdin_bytes=None, timeout=60):
         )
         out = proc.stdout.decode("utf-8", errors="replace").strip()
         if out:
-            return json.loads(out.splitlines()[-1])
+            for line in reversed(out.splitlines()):
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        return json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+            err_tail = proc.stderr.decode("utf-8", errors="replace").strip()
+            return {"ok": False, "error": f"Invalid helper output: {out[:200]} {err_tail[:200]}".strip()}
         return {"ok": False, "error": proc.stderr.decode("utf-8", errors="replace").strip() or "Touch ID error"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

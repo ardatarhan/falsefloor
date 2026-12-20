@@ -126,20 +126,21 @@ func scanQRFromImageData(_ data: Data) -> [String] {
           let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
         return []
     }
-    // Vision's Metal backend can abort on headless macOS VMs without a GPU;
-    // only invoke Vision when a Metal device is present, and always fall back to CoreImage CPU.
+    // Try pure-CPU CoreImage first (fast, deterministic, and safe on headless macOS VMs);
+    // fall back to Vision for angled/low-contrast QR codes when Metal is available.
+    let ciCodes = scanQRWithCoreImage(cgImg)
+    if !ciCodes.isEmpty {
+        return ciCodes
+    }
     if MTLCreateSystemDefaultDevice() != nil {
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
         let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
         if (try? handler.perform([request])) != nil, let results = request.results {
-            let visionCodes = results.compactMap { $0.payloadStringValue }.filter { !$0.isEmpty }
-            if !visionCodes.isEmpty {
-                return visionCodes
-            }
+            return results.compactMap { $0.payloadStringValue }.filter { !$0.isEmpty }
         }
     }
-    return scanQRWithCoreImage(cgImg)
+    return []
 }
 
 func deriveDeviceSecretB64(shared: SharedSecret) -> String {
