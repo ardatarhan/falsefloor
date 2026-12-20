@@ -4,6 +4,8 @@ import LocalAuthentication
 import Security
 import Vision
 import ImageIO
+import CoreImage
+import Metal
 
 let SERVICE = "com.nullvault.biometric"
 let ACCOUNT = "vault"
@@ -105,21 +107,39 @@ func keychainDelete() -> OSStatus {
     return SecItemDelete(query as CFDictionary)
 }
 
+func scanQRWithCoreImage(_ cgImg: CGImage) -> [String] {
+    let ciImg = CIImage(cgImage: cgImg)
+    let ctx = CIContext(options: [.useSoftwareRenderer: true])
+    guard let detector = CIDetector(
+        ofType: CIDetectorTypeQRCode,
+        context: ctx,
+        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+    ) else {
+        return []
+    }
+    let features = detector.features(in: ciImg)
+    return features.compactMap { ($0 as? CIQRCodeFeature)?.messageString }.filter { !$0.isEmpty }
+}
+
 func scanQRFromImageData(_ data: Data) -> [String] {
     guard let src = CGImageSourceCreateWithData(data as CFData, nil),
           let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
         return []
     }
-    let request = VNDetectBarcodesRequest()
-    request.symbologies = [.qr]
-    let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
-    do {
-        try handler.perform([request])
-    } catch {
-        return []
+    // Vision's Metal backend can abort on headless macOS VMs without a GPU;
+    // only invoke Vision when a Metal device is present, and always fall back to CoreImage CPU.
+    if MTLCreateSystemDefaultDevice() != nil {
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+        if (try? handler.perform([request])) != nil, let results = request.results {
+            let visionCodes = results.compactMap { $0.payloadStringValue }.filter { !$0.isEmpty }
+            if !visionCodes.isEmpty {
+                return visionCodes
+            }
+        }
     }
-    guard let results = request.results else { return [] }
-    return results.compactMap { $0.payloadStringValue }.filter { !$0.isEmpty }
+    return scanQRWithCoreImage(cgImg)
 }
 
 func deriveDeviceSecretB64(shared: SharedSecret) -> String {

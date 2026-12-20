@@ -32,7 +32,9 @@ jobs:
             -framework LocalAuthentication \
             -framework Security \
             -framework Vision \
-            -framework ImageIO
+            -framework ImageIO \
+            -framework CoreImage \
+            -framework Metal
           chmod +x native-host/nullvault-touchid
           codesign --force --sign - native-host/nullvault-touchid
           ./native-host/nullvault-touchid se-check

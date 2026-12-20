@@ -8,7 +8,7 @@ chmod +x "$HOST_PY" "$SCRIPT_DIR/nullvault_watchdog.py"
 
 if [[ "$(uname)" == "Darwin" ]] && command -v swiftc >/dev/null 2>&1 && [[ -f "$SCRIPT_DIR/touchid_helper.swift" ]]; then
   echo "[..] Compiling macOS Touch ID & Secure Enclave helper..."
-  swiftc -O "$SCRIPT_DIR/touchid_helper.swift" -o "$SCRIPT_DIR/nullvault-touchid" -framework CryptoKit -framework LocalAuthentication -framework Security -framework Vision -framework ImageIO && chmod +x "$SCRIPT_DIR/nullvault-touchid" && codesign --force --sign - "$SCRIPT_DIR/nullvault-touchid" 2>/dev/null || true
+  swiftc -O "$SCRIPT_DIR/touchid_helper.swift" -o "$SCRIPT_DIR/nullvault-touchid" -framework CryptoKit -framework LocalAuthentication -framework Security -framework Vision -framework ImageIO -framework CoreImage -framework Metal && chmod +x "$SCRIPT_DIR/nullvault-touchid" && codesign --force --sign - "$SCRIPT_DIR/nullvault-touchid" 2>/dev/null || true
   echo "[OK] Touch ID & Secure Enclave ready."
 fi
 

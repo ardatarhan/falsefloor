@@ -573,7 +573,7 @@ def handle_request(req):
 
     if cmd == "se_status":
         if sys.platform != "darwin" or not os.path.exists(TOUCHID_BIN) or os.path.islink(TOUCHID_BIN):
-            return {"ok": True, "available": False, "enabled": False}
+            return {"ok": True, "available": False, "enabled": device_key_exists()}
         res = run_touchid(["se-check"], timeout=10)
         return {
             "ok": True,
