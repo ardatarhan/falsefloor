@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: Build & Native Host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile macOS Touch ID & Secure Enclave helper
+        if: runner.os == 'macOS'
+        run: |
+          swiftc -O native-host/touchid_helper.swift \
+            -o native-host/nullvault-touchid \
+            -framework CryptoKit \
+            -framework LocalAuthentication \
+            -framework Security \
+            -framework Vision \
+            -framework ImageIO
+          chmod +x native-host/nullvault-touchid
+          codesign --force --sign - native-host/nullvault-touchid
+          ./native-host/nullvault-touchid se-check
+
+      - name: Run build, manifest CSP, Native Host & watchdog tests
+        env:
+          CI: "true"
+        run: python3 tests/test_host_and_build.py
+
+      - name: Verify no personal secrets or invalid CSP in built manifests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          for target in ("chrome", "firefox"):
+              with open(f"dist/{target}/manifest.json", encoding="utf-8") as f:
+                  m = json.load(f)
+              csp = m["content_security_policy"]["extension_pages"]
+              assert "connect-src 'none'" in csp, f"{target} missing connect-src 'none'"
+              assert "content_scripts" not in m, f"{target} must not declare content_scripts"
+          print("[OK] Built manifests passed security assertions")
+          PY
+
+  browser-tests:
+    name: Browser Crypto & Importer Tests (macOS Chrome)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run headless Chrome Argon2id, Device Binding & Importer tests
+        run: bash dev/run-browser-tests.sh

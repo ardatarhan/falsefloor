@@ -1,0 +1,2008 @@
+import { makeSiteIcon } from './brand-icons.js';
+import {
+  closeFloating,
+  initWidgets,
+  makeEmptyState,
+  openRowMenu,
+  setTabBadges,
+  syncWidgets,
+} from './widgets.js';
+import { base64ToBytes, bytesToBase64, generateId, generatePasskey, generatePassword } from './crypto.js';
+import { api } from './storage.js';
+import { generateTotp, parseOtpAuthUri } from './totp.js';
+
+let vaultData = null;
+let storageInfo = null;
+let bioInfo = { available: false, enrolled: false, label: 'Touch ID' };
+let deviceBindInfo = { available: false, enabled: false };
+let liveStats = { browserCookies: 0, browserHistory: 0 };
+let activeTab = null;
+let currentTab = 'passwords';
+let searchQuery = '';
+let historyVisibleLimit = 100;
+let clipboardTimer = null;
+let toastTimer = null;
+let totpTickTimer = null;
+const totpDomRows = new Map();
+const MINI_RING_CIRC = 2 * Math.PI * 12; // ~75.398
+
+const $ = (id) => document.getElementById(id);
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICONS = {
+  user: [
+    ['path', { d: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2' }],
+    ['circle', { cx: '12', cy: '7', r: '4' }],
+  ],
+  key: [
+    ['path', { d: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4' }],
+  ],
+  edit: [
+    ['path', { d: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' }],
+    ['path', { d: 'M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z' }],
+  ],
+  trash: [
+    ['polyline', { points: '3 6 5 6 21 6' }],
+    ['path', { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' }],
+  ],
+  copy: [
+    ['rect', { x: '9', y: '9', width: '13', height: '13', rx: '2', ry: '2' }],
+    ['path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }],
+  ],
+  external: [
+    ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }],
+    ['polyline', { points: '15 3 21 3 21 9' }],
+    ['line', { x1: '10', y1: '14', x2: '21', y2: '3' }],
+  ],
+  bolt: [
+    ['polygon', { points: '13 2 3 14 12 14 11 22 21 10 12 10 13 2' }],
+  ],
+  check: [
+    ['polyline', { points: '20 6 9 17 4 12' }],
+  ],
+  more: [
+    ['circle', { cx: '5', cy: '12', r: '1.7', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '12', cy: '12', r: '1.7', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '19', cy: '12', r: '1.7', fill: 'currentColor', stroke: 'none' }],
+  ],
+  refresh: [
+    ['polyline', { points: '23 4 23 10 17 10' }],
+    ['path', { d: 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10' }],
+  ],
+};
+
+function createSvg(name) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  for (const [tag, attrs] of ICONS[name] || []) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
+const AVATAR_CLASSES = ['av-emerald', 'av-cyan', 'av-indigo', 'av-amber', 'av-rose', 'av-violet'];
+
+function makeAvatar(label) {
+  const clean = (label || '?').replace(/^https?:\/\/(www\.)?/i, '').trim();
+  const ch = (clean[0] || '?').toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+  const cls = AVATAR_CLASSES[hash % AVATAR_CLASSES.length];
+  const div = document.createElement('div');
+  div.className = `item-avatar ${cls}`;
+  div.textContent = ch;
+  return div;
+}
+
+function makeIconBtn(iconName, title, onClick, extraClass = '') {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `icon-btn ${extraClass}`.trim();
+  btn.title = title;
+  btn.appendChild(createSvg(iconName));
+  btn.addEventListener('click', (e) => onClick(e, btn));
+  return btn;
+}
+
+function flashCopied(btn) {
+  if (!btn) return;
+  const prevSvg = btn.firstChild;
+  btn.classList.add('copied');
+  btn.textContent = '';
+  btn.appendChild(createSvg('check'));
+  setTimeout(() => {
+    btn.classList.remove('copied');
+    btn.textContent = '';
+    if (prevSvg) btn.appendChild(prevSvg);
+  }, 1100);
+}
+
+function evaluateStrength(pwd) {
+  if (!pwd) return { score: 0, label: '' };
+  let score = 0;
+  if (pwd.length >= 8) score++;
+  if (pwd.length >= 14) score++;
+  if (/[a-z]/.test(pwd) && /[A-Z]/.test(pwd)) score++;
+  if (/\d/.test(pwd) && /[^A-Za-z0-9]/.test(pwd)) score++;
+  score = Math.max(1, Math.min(4, score));
+  const labels = ['', 'Weak', 'Fair', 'Strong', 'Very strong'];
+  return { score, label: labels[score] };
+}
+
+function updateStrengthBar(barId, pwd, labelId = null) {
+  const bar = $(barId);
+  if (!bar) return;
+  const { score, label } = evaluateStrength(pwd);
+  bar.className = `strength-bar${score ? ` s${score}` : ''}`;
+  if (labelId && $(labelId)) {
+    const lbl = $(labelId);
+    lbl.textContent = label || '—';
+    lbl.className = `strength-label${score ? ` s${score}` : ''}`;
+  }
+}
+
+function sendMsg(msg) {
+  return new Promise((resolve, reject) => {
+    try {
+      const p = api.runtime.sendMessage(msg, (res) => {
+        const err = api.runtime.lastError;
+        if (err) reject(new Error(err.message));
+        else resolve(res);
+      });
+      if (p && typeof p.then === 'function') p.then(resolve, reject);
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+function showToast(text, duration = 2600) {
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), duration);
+}
+
+async function copySecret(text, label = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+    const secs = Number(vaultData?.settings?.clipboardClearSeconds) || 20;
+    showToast(`${label} • clipboard clears in ${secs}s`);
+    if (clipboardTimer) clearTimeout(clipboardTimer);
+    clipboardTimer = setTimeout(async () => {
+      try {
+        await navigator.clipboard.writeText('');
+      } catch {
+        // Popup may have closed
+      }
+    }, secs * 1000);
+  } catch {
+    showToast('Clipboard access denied');
+  }
+}
+
+function showView(name) {
+  $('app').dataset.view = name;
+  $('view-setup').classList.toggle('hidden', name !== 'setup');
+  $('view-lock').classList.toggle('hidden', name !== 'lock');
+  $('view-vault').classList.toggle('hidden', name !== 'vault');
+}
+
+function setPillText(pillId, text) {
+  const el = $(pillId)?.querySelector('.pill-text');
+  if (el) el.textContent = text;
+}
+
+function formatStorageLabel(st) {
+  if (!st) return 'Local';
+  if (st.mode === 'native') {
+    return st.vaultPath;
+  }
+  return 'Browser Storage';
+}
+
+function updateStatsStrip() {
+  if (!vaultData) return;
+  setTabBadges({
+    passwords: (vaultData.passwords || []).length,
+    cookies: (vaultData.cookies || []).length,
+    history: (vaultData.history || []).length,
+  });
+}
+
+// Shows a contextual empty state (or a neutral "no results" card while searching)
+function emptyView(opts) {
+  if (searchQuery) {
+    return makeEmptyState({
+      icon: 'search',
+      title: 'No results',
+      text: 'No entries match your search.',
+    });
+  }
+  return makeEmptyState(opts);
+}
+
+function extractHost(rawUrl) {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+async function refreshActiveTab() {
+  try {
+    const tabs = await api.tabs.query({ active: true, currentWindow: true });
+    const t = tabs?.[0];
+    if (t && t.id && t.url && /^https?:\/\//i.test(t.url)) {
+      activeTab = { id: t.id, url: t.url, host: extractHost(t.url), title: t.title || '' };
+    } else {
+      activeTab = null;
+    }
+  } catch {
+    activeTab = null;
+  }
+}
+
+// Executed on-demand inside the active tab ONLY when user clicks Autofill (zero persistent content scripts)
+function fillCredentialsInPage(username, password) {
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const setNativeValue = (el, val) => {
+    const proto = Object.getPrototypeOf(el);
+    const desc =
+      Object.getOwnPropertyDescriptor(proto, 'value') ||
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    if (desc && desc.set) {
+      desc.set.call(el, val);
+    } else {
+      el.value = val;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+
+  const inputs = Array.from(document.querySelectorAll('input')).filter(isVisible);
+  const passInput = inputs.find((el) => el.type === 'password');
+
+  let userInput = null;
+  const userCandidates = inputs.filter((el) => {
+    if (el === passInput) return false;
+    const t = (el.type || 'text').toLowerCase();
+    if (!['text', 'email', 'tel', ''].includes(t)) return false;
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const hint = `${el.name || ''} ${el.id || ''} ${el.autocomplete || ''} ${el.placeholder || ''}`.toLowerCase();
+    // Never treat search inputs as login fields
+    if (role === 'searchbox' || /\b(q|query|search|ara|arama)\b/.test(hint)) return false;
+    if (passInput) {
+      return true;
+    }
+    // Without a visible password input, require explicit login/email/username hints
+    return (
+      t === 'email' ||
+      el.autocomplete === 'username' ||
+      /user|mail|login|account|eposta|e-posta|hesap|identifier/.test(hint)
+    );
+  });
+
+  if (passInput) {
+    // Prefer the closest candidate before the password input
+    const passIdx = inputs.indexOf(passInput);
+    const before = userCandidates.filter((el) => inputs.indexOf(el) < passIdx);
+    userInput = before.length > 0 ? before[before.length - 1] : userCandidates[0] || null;
+  } else {
+    userInput = userCandidates[0] || null;
+  }
+
+  let filledUser = false;
+  let filledPass = false;
+  if (userInput && username) {
+    userInput.focus();
+    setNativeValue(userInput, username);
+    filledUser = true;
+  }
+  if (passInput && password) {
+    passInput.focus();
+    setNativeValue(passInput, password);
+    filledPass = true;
+  }
+  return { filledUser, filledPass };
+}
+
+async function autofillPassword(item) {
+  await refreshActiveTab();
+  if (!activeTab) {
+    showToast('No open web page to autofill');
+    return;
+  }
+  const isInsecureHttp =
+    activeTab.url.startsWith('http://') &&
+    !['localhost', '127.0.0.1'].includes(activeTab.host);
+  if (isInsecureHttp) {
+    if (!confirm(`This page uses unencrypted HTTP (${activeTab.host}). Autofill anyway?`)) {
+      return;
+    }
+  }
+  if (!api.scripting || typeof api.scripting.executeScript !== 'function') {
+    showToast('Autofill is not supported in this browser');
+    return;
+  }
+  try {
+    const results = await api.scripting.executeScript({
+      target: { tabId: activeTab.id },
+      func: fillCredentialsInPage,
+      args: [item.username || '', item.password || ''],
+    });
+    const res = results?.[0]?.result;
+    if (res && (res.filledUser || res.filledPass)) {
+      showToast('Autofilled');
+    } else {
+      showToast('No login form found on this page');
+    }
+  } catch {
+    showToast('Cannot autofill on this page');
+  }
+}
+
+function getRegistrableName(host) {
+  const parts = (host || '').split('.').filter(Boolean);
+  if (parts.length < 2) return parts[0] || '';
+  const last2 = parts.slice(-2).join('.');
+  // Handle common 2-level ccTLDs like .com.tr, .co.uk, .org.tr
+  if (/^(com|net|org|gov|edu|co)\.[a-z]{2}$/.test(last2) && parts.length >= 3) {
+    return parts[parts.length - 3];
+  }
+  return parts[parts.length - 2];
+}
+
+function isMatchingActiveSite(item) {
+  if (!activeTab || !activeTab.host) return false;
+  const host = activeTab.host;
+  const itemHost = extractHost(item.url || '');
+  if (itemHost) {
+    return host === itemHost || host.endsWith(`.${itemHost}`) || itemHost.endsWith(`.${host}`);
+  }
+  // Only fall back to title match if password has no URL saved, using strict registrable domain name
+  const titleLow = (item.title || '').toLowerCase();
+  const regName = getRegistrableName(host);
+  return regName.length >= 4 && titleLow === regName;
+}
+
+async function refreshState() {
+  await refreshActiveTab();
+  const res = await sendMsg({ type: 'GET_STATUS' });
+  if (!res || !res.ok) {
+    showToast(res?.error || 'Connection error');
+    return;
+  }
+
+  storageInfo = res.storage;
+  bioInfo = res.biometrics || { available: false, enrolled: false, label: 'Touch ID' };
+  deviceBindInfo = res.deviceBind || { available: false, enabled: false };
+  liveStats = res.liveStats || { browserCookies: 0, browserHistory: 0 };
+  const label = formatStorageLabel(storageInfo);
+  const setupShortLabel =
+    storageInfo?.mode === 'native' ? 'Local disk · encrypted' : 'Browser storage · encrypted';
+  const lockShortLabel =
+    storageInfo?.mode === 'native' && deviceBindInfo.enabled
+      ? 'Bound to this Mac · encrypted'
+      : setupShortLabel;
+  setPillText('setup-storage-pill', setupShortLabel);
+  setPillText('lock-storage-pill', lockShortLabel);
+  $('lock-storage-pill').title = label;
+  $('settings-storage-info').textContent = label;
+
+  // Update Touch ID UI visibility
+  const bioBtn = $('btn-unlock-bio');
+  if (bioBtn) {
+    bioBtn.classList.toggle('hidden', !(bioInfo.available && bioInfo.enrolled));
+    $('btn-unlock-bio-label').textContent = `Unlock with ${bioInfo.label || 'Touch ID'}`;
+  }
+  const bioRow = $('settings-bio-row');
+  if (bioRow) {
+    bioRow.classList.toggle('hidden', !bioInfo.available);
+    $('settings-bio-label').textContent = `Unlock with ${bioInfo.label || 'Touch ID'}`;
+    $('toggle-bio-unlock').checked = Boolean(bioInfo.enrolled);
+  }
+  const bindRow = $('settings-device-bind-row');
+  if (bindRow) {
+    const showBind = Boolean(deviceBindInfo.enabled || (deviceBindInfo.available && storageInfo?.mode === 'native'));
+    bindRow.classList.toggle('hidden', !showBind);
+    $('toggle-device-bind').checked = Boolean(deviceBindInfo.enabled);
+  }
+
+  if (!res.initialized) {
+    showView('setup');
+    return;
+  }
+
+  if (!res.unlocked) {
+    showView('lock');
+    $('unlock-password').value = '';
+    $('unlock-error').classList.add('hidden');
+    setTimeout(() => $('unlock-password').focus(), 40);
+    return;
+  }
+
+  vaultData = res.data;
+  showView('vault');
+  renderAll();
+}
+
+async function persistVault() {
+  const res = await sendMsg({ type: 'SAVE_DATA', data: vaultData });
+  if (!res || !res.ok) {
+    showToast(res?.error || 'Save failed');
+    return false;
+  }
+  vaultData = res.data;
+  updateStatsStrip();
+  return true;
+}
+
+function matchesSearch(...fields) {
+  if (!searchQuery) return true;
+  const q = searchQuery.toLowerCase();
+  return fields.some((f) => String(f || '').toLowerCase().includes(q));
+}
+
+function renderPasswords() {
+  const list = $('passwords-list');
+  list.textContent = '';
+  const items = (vaultData.passwords || [])
+    .filter((p) => matchesSearch(p.title, p.username, p.url, p.notes))
+    .sort((a, b) => Number(isMatchingActiveSite(b)) - Number(isMatchingActiveSite(a)));
+
+  if (items.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'vault',
+        title: 'No passwords yet',
+        text: 'Your credentials are encrypted and stored strictly on this computer.',
+        cta: 'Add first password',
+        onCta: () => openPasswordModal(),
+        secondary: { label: 'or import from another app', onClick: () => openImportWindow() },
+      })
+    );
+    return;
+  }
+
+  for (const item of items) {
+    const matched = isMatchingActiveSite(item);
+    const card = document.createElement('div');
+    card.className = matched ? 'item-card item-card-match' : 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'item-title-row';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = item.title || '(Untitled)';
+    titleRow.appendChild(title);
+    if (matched) {
+      const badge = document.createElement('span');
+      badge.className = 'match-tag';
+      badge.textContent = 'Match';
+      titleRow.appendChild(badge);
+    }
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = item.username || item.url || 'No username';
+    main.append(titleRow, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      makeIconBtn('bolt', 'Autofill active page', () => autofillPassword(item), 'fill-btn'),
+      makeIconBtn('key', 'Copy password', (_e, btn) => {
+        flashCopied(btn);
+        copySecret(item.password || '', 'Password copied');
+      }),
+      makeIconBtn(
+        'more',
+        'More actions',
+        (e, btn) => {
+          e.stopPropagation();
+          openRowMenu(btn, [
+            {
+              label: 'Copy username',
+              icon: 'user',
+              onClick: () => copySecret(item.username || '', 'Username copied'),
+            },
+            { label: 'Edit', icon: 'edit', onClick: () => openPasswordModal(item) },
+            '-',
+            {
+              label: 'Delete',
+              icon: 'trash',
+              danger: true,
+              onClick: async () => {
+                vaultData.passwords = vaultData.passwords.filter((p) => p.id !== item.id);
+                await persistVault();
+                renderPasswords();
+                showToast('Password deleted');
+              },
+            },
+          ]);
+        },
+        'row-more'
+      )
+    );
+
+    card.append(
+      makeSiteIcon({ title: item.title, url: item.url, favicons: vaultData.favicons, preferGlobe: true }),
+      main,
+      actions
+    );
+    list.appendChild(card);
+  }
+}
+
+function renderNotes() {
+  const list = $('notes-list');
+  list.textContent = '';
+  const items = (vaultData.notes || []).filter((n) => matchesSearch(n.title, n.content));
+
+  if (items.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'note',
+        title: 'No secure notes',
+        text: 'Store recovery codes and sensitive text inside your encrypted vault.',
+        cta: 'Add note',
+        onCta: () => openNoteModal(),
+      })
+    );
+    return;
+  }
+
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = item.title || '(Note)';
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = (item.content || '').replace(/\s+/g, ' ').slice(0, 70);
+    main.append(title, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      makeIconBtn('copy', 'Copy note', (_e, btn) => {
+        flashCopied(btn);
+        copySecret(item.content || '', 'Note copied');
+      }),
+      makeIconBtn('edit', 'Edit', () => openNoteModal(item)),
+      makeIconBtn(
+        'trash',
+        'Delete',
+        async () => {
+          vaultData.notes = vaultData.notes.filter((n) => n.id !== item.id);
+          await persistVault();
+          renderNotes();
+          showToast('Note deleted');
+        },
+        'danger-hover'
+      )
+    );
+
+    card.append(makeSiteIcon({ title: item.title, favicons: vaultData.favicons }), main, actions);
+    list.appendChild(card);
+  }
+}
+
+function renderBookmarks() {
+  const list = $('bookmarks-list');
+  list.textContent = '';
+  const items = (vaultData.bookmarks || []).filter((b) =>
+    matchesSearch(b.title, b.url, b.folder)
+  );
+
+  if (items.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'bookmark',
+        title: 'No bookmarks',
+        text: 'Pull browser bookmarks into your vault or add a new link.',
+        cta: 'Add bookmark',
+        onCta: () => openBookmarkModal(),
+      })
+    );
+    return;
+  }
+
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = item.title || item.url;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = item.url;
+    main.append(title, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      makeIconBtn('external', 'Open in new tab', () => {
+        if (item.url && /^https?:\/\//i.test(item.url)) {
+          api.tabs.create({ url: item.url });
+        }
+      }),
+      makeIconBtn('copy', 'Copy URL', (_e, btn) => {
+        flashCopied(btn);
+        copySecret(item.url || '', 'URL copied');
+      }),
+      makeIconBtn(
+        'trash',
+        'Delete',
+        async () => {
+          vaultData.bookmarks = vaultData.bookmarks.filter((b) => b.id !== item.id);
+          await persistVault();
+          renderBookmarks();
+          showToast('Bookmark deleted');
+        },
+        'danger-hover'
+      )
+    );
+
+    card.append(
+      makeSiteIcon({ title: item.title, url: item.url, favicons: vaultData.favicons, preferGlobe: true }),
+      main,
+      actions
+    );
+    list.appendChild(card);
+  }
+}
+
+function renderHistory() {
+  $('toggle-history-vault').checked = vaultData.settings?.historyVaultEnabled !== false;
+  $('toggle-history-shield').checked = Boolean(vaultData.settings?.historyShieldEnabled);
+  $('browser-history-count').textContent = String(liveStats.browserHistory || 0);
+  $('vault-history-count').textContent = String((vaultData.history || []).length);
+
+  const list = $('history-list');
+  list.textContent = '';
+  const items = (vaultData.history || []).filter((h) => matchesSearch(h.title, h.url));
+
+  if (items.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'clock',
+        title: 'No vaulted history',
+        text: 'Visits are encrypted into your vault as you browse.',
+      })
+    );
+    return;
+  }
+
+  for (const item of items.slice(0, historyVisibleLimit)) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = item.title || item.url;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    const dt = item.visitedAt ? new Date(item.visitedAt).toLocaleString() : '';
+    sub.textContent = `${dt} • ${item.url}`;
+    main.append(title, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      makeIconBtn('external', 'Open', () => {
+        if (item.url && /^https?:\/\//i.test(item.url)) {
+          api.tabs.create({ url: item.url });
+        }
+      }),
+      makeIconBtn(
+        'trash',
+        'Delete',
+        async () => {
+          vaultData.history = vaultData.history.filter((h) => h.id !== item.id);
+          await persistVault();
+          renderHistory();
+        },
+        'danger-hover'
+      )
+    );
+
+    card.append(
+      makeSiteIcon({ title: item.title, url: item.url, favicons: vaultData.favicons, preferGlobe: true }),
+      main,
+      actions
+    );
+    list.appendChild(card);
+  }
+
+  if (items.length > historyVisibleLimit) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'btn btn-ghost btn-sm';
+    moreBtn.textContent = `Show more (${historyVisibleLimit} / ${items.length})`;
+    moreBtn.addEventListener('click', () => {
+      historyVisibleLimit += 150;
+      renderHistory();
+    });
+    list.appendChild(moreBtn);
+  }
+}
+
+function renderCookies() {
+  $('toggle-cookie-vault').checked = vaultData.settings?.cookieVaultEnabled !== false;
+  $('toggle-auto-reload').checked = vaultData.settings?.autoReloadTabsOnUnlock !== false;
+  const cookies = vaultData.cookies || [];
+  $('cookies-count').textContent = String(cookies.length);
+  $('browser-cookies-count').textContent = String(liveStats.browserCookies || 0);
+
+  const list = $('cookies-list');
+  list.textContent = '';
+
+  const groups = new Map();
+  for (const c of cookies) {
+    const dom = (c.d || '').replace(/^\./, '').toLowerCase();
+    if (!dom) continue;
+    groups.set(dom, (groups.get(dom) || 0) + 1);
+  }
+
+  const domains = Array.from(groups.entries())
+    .filter(([dom]) => matchesSearch(dom))
+    .sort((a, b) => b[1] - a[1]);
+
+  if (domains.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'cookie',
+        title: 'No saved sessions',
+        text: 'As you sign in to websites, session cookies encrypt and appear here.',
+      })
+    );
+    return;
+  }
+
+  for (const [dom, count] of domains) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = dom;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = `${count} cookie${count === 1 ? '' : 's'}`;
+    main.append(title, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      makeIconBtn(
+        'refresh',
+        'Restore cookies for this site',
+        async (_e, btn) => {
+          const ok = await ensureCookiePermission();
+          if (!ok) return;
+          const res = await sendMsg({ type: 'RESTORE_DOMAIN_COOKIES', domain: dom, openTab: false });
+          if (res.ok) {
+            if (res.liveStats) liveStats = res.liveStats;
+            renderCookies();
+            flashCopied(btn);
+            showToast(`${dom}: restored ${res.restored}/${res.requested} cookies`);
+          }
+        },
+        'fill-btn'
+      ),
+      makeIconBtn('external', 'Restore cookies and open site', async () => {
+        const ok = await ensureCookiePermission();
+        if (!ok) return;
+        const res = await sendMsg({ type: 'RESTORE_DOMAIN_COOKIES', domain: dom, openTab: true });
+        if (res.ok && res.liveStats) {
+          liveStats = res.liveStats;
+          renderCookies();
+        }
+      }),
+      makeIconBtn(
+        'trash',
+        'Delete site cookies from vault',
+        async () => {
+          const res = await sendMsg({ type: 'DELETE_DOMAIN_COOKIES', domain: dom });
+          if (res.ok) {
+            vaultData = res.data;
+            if (res.liveStats) liveStats = res.liveStats;
+            updateStatsStrip();
+            renderCookies();
+            showToast(`Removed cookies for ${dom}`);
+          }
+        },
+        'danger-hover'
+      )
+    );
+
+    card.append(
+      makeSiteIcon({ domain: dom, title: dom, favicons: vaultData.favicons, preferGlobe: true }),
+      main,
+      actions
+    );
+    list.appendChild(card);
+  }
+}
+
+function renderSettings() {
+  const s = vaultData.settings || {};
+  $('set-autolock').value = String(s.autoLockMinutes ?? 30);
+  $('set-lock-on-sleep').checked = s.lockOnSleepEnabled !== false;
+  $('set-clipclear').value = s.clipboardClearSeconds ?? 20;
+  $('set-maxfails').value = s.maxFailedAttempts ?? 3;
+  $('set-auto-totp-prompt').checked = s.autoTotpPromptEnabled !== false;
+  $('set-passkey-intercept').checked = s.passkeyAutoInterceptEnabled !== false;
+  $('set-auto-login-prompt').checked = s.autoLoginPromptEnabled !== false;
+  $('set-panic-wipe-vault').checked = s.panicWipeRealVault !== false;
+  $('set-panic-wipe-browser').checked = s.panicWipeBrowserData !== false;
+  syncWidgets();
+}
+
+async function ensureCookiePermission() {
+  if (!api.permissions || typeof api.permissions.request !== 'function') return true;
+  try {
+    const has = await api.permissions.contains({ origins: ['<all_urls>'] });
+    if (has) return true;
+    const granted = await api.permissions.request({ origins: ['<all_urls>'] });
+    return Boolean(granted);
+  } catch {
+    return true;
+  }
+}
+
+function renderPasskeys() {
+  const list = $('passkeys-list');
+  list.textContent = '';
+  const items = (vaultData.passkeys || []).filter((pk) =>
+    matchesSearch(pk.title, pk.rpId, pk.userName, pk.credentialId)
+  );
+
+  if (items.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'key',
+        title: 'No passkeys yet',
+        text: 'Generate ES256 WebAuthn passkeys for passwordless sign-in.',
+        cta: 'Generate',
+        onCta: () => openPasskeyModal(),
+      })
+    );
+    return;
+  }
+
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = item.title || item.rpId || 'Passkey';
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = `${item.rpId || '—'} • ${item.userName || '—'} • ${item.algorithm || 'ES256'}`;
+    main.append(title, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      makeIconBtn('key', 'Copy Credential ID', (_e, btn) => {
+        flashCopied(btn);
+        copySecret(item.credentialId || '', 'Credential ID copied');
+      }),
+      makeIconBtn('copy', 'Copy Public Key (PEM)', (_e, btn) => {
+        flashCopied(btn);
+        copySecret(item.publicKeyPem || '', 'Public Key copied');
+      }),
+      makeIconBtn(
+        'trash',
+        'Delete',
+        async () => {
+          vaultData.passkeys = (vaultData.passkeys || []).filter((pk) => pk.id !== item.id);
+          await persistVault();
+          renderPasskeys();
+          showToast('Passkey deleted');
+        },
+        'danger-hover'
+      )
+    );
+
+    card.append(
+      makeSiteIcon({ domain: item.rpId, title: item.title, favicons: vaultData.favicons, preferGlobe: true }),
+      main,
+      actions
+    );
+    list.appendChild(card);
+  }
+}
+
+async function updateCookiePermBanner() {
+  const banner = $('cookie-perm-banner');
+  if (!banner || !api.permissions || typeof api.permissions.contains !== 'function') return;
+  try {
+    const has = await api.permissions.contains({ origins: ['<all_urls>'] });
+    banner.classList.toggle('hidden', Boolean(has));
+  } catch {
+    banner.classList.add('hidden');
+  }
+}
+
+function renderTotpList() {
+  const list = $('totp-list');
+  list.textContent = '';
+  totpDomRows.clear();
+
+  const items = (vaultData.totp || []).filter((t) =>
+    matchesSearch(t.issuer, t.account)
+  );
+
+  if (items.length === 0) {
+    list.appendChild(
+      emptyView({
+        icon: 'shield',
+        title: 'No 2FA codes',
+        text: 'Scan a QR code directly from any webpage to add a live TOTP authenticator.',
+        cta: 'Scan QR',
+        onCta: () => $('btn-open-qr-scanner').click(),
+      })
+    );
+    return;
+  }
+
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'item-card';
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = item.issuer || '2FA';
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = item.account || '';
+    const codeEl = document.createElement('div');
+    codeEl.className = 'totp-code-inline';
+    codeEl.textContent = '••• •••';
+    main.append(title);
+    if (item.account) main.append(sub);
+    main.append(codeEl);
+
+    // Circular countdown SVG ring
+    const ringWrap = document.createElement('div');
+    ringWrap.className = 'totp-mini-ring';
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 30 30');
+    const cBg = document.createElementNS(SVG_NS, 'circle');
+    cBg.setAttribute('class', 'r-bg');
+    cBg.setAttribute('cx', '15');
+    cBg.setAttribute('cy', '15');
+    cBg.setAttribute('r', '12');
+    const cFg = document.createElementNS(SVG_NS, 'circle');
+    cFg.setAttribute('class', 'r-fg');
+    cFg.setAttribute('cx', '15');
+    cFg.setAttribute('cy', '15');
+    cFg.setAttribute('r', '12');
+    cFg.style.strokeDasharray = String(MINI_RING_CIRC);
+    svg.append(cBg, cFg);
+    const secEl = document.createElement('span');
+    secEl.className = 'totp-mini-sec';
+    secEl.textContent = '30';
+    ringWrap.append(svg, secEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+    actions.append(
+      ringWrap,
+      makeIconBtn('copy', 'Copy 2FA code', async (_e, btn) => {
+        try {
+          const t = await generateTotp(item);
+          flashCopied(btn);
+          copySecret(t.code, '2FA code copied');
+        } catch {
+          showToast('Could not generate code');
+        }
+      }),
+      makeIconBtn(
+        'trash',
+        'Delete',
+        async () => {
+          const res = await sendMsg({ type: 'DELETE_TOTP', id: item.id });
+          if (res.ok) {
+            vaultData = res.data;
+            renderTotpList();
+            showToast('2FA entry deleted');
+          }
+        },
+        'danger-hover'
+      )
+    );
+
+    card.append(
+      makeSiteIcon({ title: item.issuer || item.account, favicons: vaultData.favicons }),
+      main,
+      actions
+    );
+    list.appendChild(card);
+    totpDomRows.set(item.id, { item, codeEl, cFg, secEl });
+  }
+
+  tickAllTotpRows();
+  if (!totpTickTimer) {
+    totpTickTimer = setInterval(tickAllTotpRows, 500);
+  }
+}
+
+async function tickAllTotpRows() {
+  if (!vaultData || totpDomRows.size === 0) return;
+  const now = Date.now();
+  for (const { item, codeEl, cFg, secEl } of totpDomRows.values()) {
+    try {
+      const t = await generateTotp(item, now);
+      codeEl.textContent = t.formatted;
+      secEl.textContent = String(t.remaining);
+      const offset = MINI_RING_CIRC * (1 - t.progress);
+      cFg.style.strokeDashoffset = String(offset);
+      const isWarn = t.remaining <= 7 && t.remaining > 4;
+      const isUrgent = t.remaining <= 4;
+      codeEl.classList.toggle('warn', isWarn);
+      codeEl.classList.toggle('urgent', isUrgent);
+      cFg.classList.toggle('warn', isWarn);
+      cFg.classList.toggle('urgent', isUrgent);
+    } catch {
+      codeEl.textContent = 'ERR';
+    }
+  }
+}
+
+function openManualTotpModal() {
+  openModal(
+    'New 2FA Account',
+    (form) => {
+      form.append(
+        createFormField('Service / Site', 'issuer', '', 'text', 'e.g. GitHub'),
+        createFormField('Account', 'account', '', 'text', 'user@example.com'),
+        createFormField('2FA Secret Key or otpauth:// URI', 'secret', '', 'text', 'JBSWY3DPEHPK3PXP', true)
+      );
+    },
+    async (form) => {
+      try {
+        const parsed = parseOtpAuthUri(form.elements.secret.value);
+        const customIssuer = form.elements.issuer.value.trim();
+        const customAccount = form.elements.account.value.trim();
+        if (customIssuer) parsed.issuer = customIssuer;
+        if (customAccount) parsed.account = customAccount;
+        const res = await sendMsg({ type: 'ADD_TOTP', entry: parsed });
+        if (!res || !res.ok) {
+          showToast(res?.error || 'Could not add 2FA');
+          return;
+        }
+        vaultData = res.data;
+        renderTotpList();
+        showToast('2FA added');
+      } catch (err) {
+        showToast(err?.message || 'Invalid 2FA key');
+      }
+    }
+  );
+}
+
+function renderAll() {
+  updateStatsStrip();
+  updateCookiePermBanner();
+  renderPasswords();
+  renderTotpList();
+  renderPasskeys();
+  renderCookies();
+  renderNotes();
+  renderBookmarks();
+  renderHistory();
+  renderSettings();
+  refreshGenerator();
+}
+
+// --- Modal helpers ---
+function openModal(title, fieldsHtmlBuilder, onSubmit) {
+  $('modal-title').textContent = title;
+  const form = $('modal-form');
+  form.textContent = '';
+  fieldsHtmlBuilder(form);
+
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'submit';
+  submitBtn.className = 'btn btn-primary btn-lg btn-block';
+  submitBtn.textContent = 'Save';
+  form.appendChild(submitBtn);
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    await onSubmit(form);
+    closeModal();
+  };
+
+  $('modal-overlay').classList.remove('hidden');
+}
+
+function closeModal() {
+  $('modal-overlay').classList.add('hidden');
+}
+
+function createFormField(labelText, name, value = '', type = 'text', placeholder = '', required = false) {
+  const wrap = document.createElement('div');
+  wrap.className = 'field';
+  const lbl = document.createElement('label');
+  lbl.textContent = labelText;
+  const el = type === 'textarea' ? document.createElement('textarea') : document.createElement('input');
+  if (type !== 'textarea') el.type = type;
+  el.name = name;
+  el.value = value || '';
+  el.placeholder = placeholder;
+  el.required = required;
+  el.autocomplete = 'off';
+  wrap.append(lbl, el);
+  return wrap;
+}
+
+function openPasswordModal(existing = null) {
+  const defaultTitle = existing?.title || (activeTab?.host ? activeTab.host.split('.')[0] : '');
+  const defaultUrl = existing?.url || activeTab?.url || '';
+  openModal(
+    existing ? 'Edit Password' : 'Add Password',
+    (form) => {
+      form.append(
+        createFormField('Site / Title', 'title', defaultTitle, 'text', 'e.g. GitHub', true),
+        createFormField('Username / Email', 'username', existing?.username, 'text', 'user@example.com'),
+        createFormField('Password', 'password', existing?.password, 'text', 'Strong password', true),
+        createFormField('URL (optional)', 'url', defaultUrl, 'url', 'https://...'),
+        createFormField('Notes', 'notes', existing?.notes, 'textarea', 'Optional notes')
+      );
+      const genBtn = document.createElement('button');
+      genBtn.type = 'button';
+      genBtn.className = 'btn btn-sm btn-ghost';
+      genBtn.textContent = 'Generate Strong Password';
+      genBtn.addEventListener('click', () => {
+        form.elements.password.value = generatePassword({ length: 22 });
+      });
+      form.appendChild(genBtn);
+    },
+    async (form) => {
+      const entry = {
+        id: existing?.id || generateId(),
+        title: form.elements.title.value.trim(),
+        username: form.elements.username.value.trim(),
+        password: form.elements.password.value,
+        url: form.elements.url.value.trim(),
+        notes: form.elements.notes.value.trim(),
+        updatedAt: Date.now(),
+      };
+      if (existing) {
+        vaultData.passwords = vaultData.passwords.map((p) => (p.id === existing.id ? entry : p));
+      } else {
+        vaultData.passwords.unshift(entry);
+      }
+      await persistVault();
+      renderPasswords();
+      showToast(existing ? 'Password updated' : 'Password added');
+    }
+  );
+}
+
+function openNoteModal(existing = null) {
+  openModal(
+    existing ? 'Edit Note' : 'New Secure Note',
+    (form) => {
+      form.append(
+        createFormField('Title', 'title', existing?.title, 'text', 'e.g. Recovery Codes', true),
+        createFormField('Content', 'content', existing?.content, 'textarea', 'Secret text...', true)
+      );
+    },
+    async (form) => {
+      const entry = {
+        id: existing?.id || generateId(),
+        title: form.elements.title.value.trim(),
+        content: form.elements.content.value,
+        updatedAt: Date.now(),
+      };
+      if (existing) {
+        vaultData.notes = vaultData.notes.map((n) => (n.id === existing.id ? entry : n));
+      } else {
+        vaultData.notes.unshift(entry);
+      }
+      await persistVault();
+      renderNotes();
+      showToast('Note saved');
+    }
+  );
+}
+
+function openPasskeyModal() {
+  openModal(
+    'New Passkey',
+    (form) => {
+      form.append(
+        createFormField('Label', 'title', '', 'text', 'e.g. GitHub', true),
+        createFormField('Domain (RP ID)', 'rpId', '', 'text', 'e.g. github.com', true),
+        createFormField('Account / Username', 'userName', '', 'text', 'user@example.com', true)
+      );
+    },
+    async (form) => {
+      const pk = await generatePasskey({
+        title: form.elements.title.value,
+        rpId: form.elements.rpId.value,
+        userName: form.elements.userName.value,
+      });
+      if (!Array.isArray(vaultData.passkeys)) {
+        vaultData.passkeys = [];
+      }
+      vaultData.passkeys.unshift(pk);
+      await persistVault();
+      renderPasskeys();
+      showToast('Passkey (ES256) generated');
+    }
+  );
+}
+
+function openBookmarkModal() {
+  openModal(
+    'New Encrypted Bookmark',
+    (form) => {
+      form.append(
+        createFormField('Title', 'title', '', 'text', 'e.g. Private Dashboard', true),
+        createFormField('URL', 'url', '', 'url', 'https://...', true)
+      );
+    },
+    async (form) => {
+      vaultData.bookmarks.unshift({
+        id: generateId(),
+        title: form.elements.title.value.trim(),
+        url: form.elements.url.value.trim(),
+        folder: 'Private',
+        createdAt: Date.now(),
+      });
+      await persistVault();
+      renderBookmarks();
+      showToast('Bookmark added to vault');
+    }
+  );
+}
+
+// --- Password Generator ---
+function refreshGenerator() {
+  const len = Number($('gen-length').value) || 20;
+  $('gen-len-val').textContent = String(len);
+  const pwd = generatePassword({
+    length: len,
+    upper: $('gen-upper').checked,
+    lower: $('gen-lower').checked,
+    digits: $('gen-digits').checked,
+    symbols: $('gen-symbols').checked,
+  });
+  $('gen-output').textContent = pwd;
+  updateStrengthBar('gen-strength-bar', pwd, 'gen-strength-label');
+}
+
+function triggerImportVault() {
+  const input = $('file-import-input');
+  input.value = '';
+  input.click();
+}
+
+// --- Event Listeners ---
+$('setup-real-pass').addEventListener('input', (e) => {
+  updateStrengthBar('setup-strength-bar', e.target.value);
+});
+
+$('modal-close').addEventListener('click', closeModal);
+$('modal-overlay').addEventListener('click', (e) => {
+  if (e.target === $('modal-overlay')) closeModal();
+});
+
+$('form-setup').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('setup-error');
+  errEl.classList.add('hidden');
+
+  const r1 = $('setup-real-pass').value;
+  const r2 = $('setup-real-pass2').value;
+  const d1 = $('setup-decoy-pass').value;
+  const d2 = $('setup-decoy-pass2').value;
+
+  if (r1 !== r2) {
+    errEl.textContent = 'Master passwords do not match.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  if (d1 !== d2) {
+    errEl.textContent = 'Secondary passwords do not match.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  await ensureCookiePermission();
+
+  const res = await sendMsg({
+    type: 'SETUP_VAULT',
+    realPassword: r1,
+    decoyPassword: d1,
+    maxFailedAttempts: Number($('setup-max-fails').value) || 3,
+    panicWipeBrowserData: $('setup-wipe-browser').checked,
+  });
+
+  if (!res.ok) {
+    errEl.textContent = res.error;
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  showToast('Encrypted vault created');
+  await refreshState();
+});
+
+$('form-unlock').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = $('unlock-error');
+  errEl.classList.add('hidden');
+
+  const btn = $('btn-unlock-submit');
+  btn.disabled = true;
+  btn.textContent = deviceBindInfo.enabled ? 'Waiting for approval...' : 'Unlocking...';
+
+  await ensureCookiePermission();
+
+  try {
+    const res = await sendMsg({
+      type: 'UNLOCK',
+      password: $('unlock-password').value,
+    });
+
+    if (!res.ok) {
+      errEl.textContent = res.error || 'Incorrect password.';
+      errEl.classList.remove('hidden');
+      $('unlock-password').select();
+      return;
+    }
+
+    vaultData = res.data;
+    if (res.liveStats) liveStats = res.liveStats;
+    showView('vault');
+    renderAll();
+    const parts = [];
+    if (res.restoredCookies > 0) parts.push(`${res.restoredCookies} cookies`);
+    if (res.restoredHistory > 0) parts.push(`${res.restoredHistory} history`);
+    if (res.reloadedTabs > 0) parts.push(`${res.reloadedTabs} tabs reloaded`);
+    if (parts.length > 0) {
+      showToast(`Restored: ${parts.join(' • ')}`, 3400);
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Unlock';
+  }
+});
+
+$('btn-unlock-bio').addEventListener('click', async () => {
+  const errEl = $('unlock-error');
+  errEl.classList.add('hidden');
+  const btn = $('btn-unlock-bio');
+  const lbl = $('btn-unlock-bio-label');
+  const orig = lbl.textContent;
+  btn.disabled = true;
+  lbl.textContent = 'Waiting for Touch ID...';
+
+  await ensureCookiePermission();
+
+  try {
+    const res = await sendMsg({ type: 'BIO_UNLOCK' });
+    if (!res || !res.ok) {
+      errEl.textContent = res?.error || 'Touch ID verification failed.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    vaultData = res.data;
+    if (res.liveStats) liveStats = res.liveStats;
+    showView('vault');
+    renderAll();
+    const parts = [];
+    if (res.restoredCookies > 0) parts.push(`${res.restoredCookies} cookies`);
+    if (res.restoredHistory > 0) parts.push(`${res.restoredHistory} history`);
+    if (res.reloadedTabs > 0) parts.push(`${res.reloadedTabs} tabs reloaded`);
+    if (parts.length > 0) {
+      showToast(`Restored: ${parts.join(' • ')}`, 3400);
+    }
+  } finally {
+    btn.disabled = false;
+    lbl.textContent = orig;
+  }
+});
+
+$('toggle-bio-unlock').addEventListener('change', async (e) => {
+  const enable = e.target.checked;
+  if (enable) {
+    const res = await sendMsg({ type: 'BIO_ENROLL' });
+    if (!res || !res.ok) {
+      e.target.checked = false;
+      showToast(res?.error || 'Could not enable Touch ID');
+      return;
+    }
+    bioInfo.enrolled = true;
+    showToast(`${bioInfo.label || 'Touch ID'} enabled`);
+  } else {
+    await sendMsg({ type: 'BIO_CLEAR' });
+    bioInfo.enrolled = false;
+    showToast(`${bioInfo.label || 'Touch ID'} disabled`);
+  }
+});
+
+function openDeviceBindModal(enable) {
+  $('modal-title').textContent = enable ? 'Bind to this Mac' : 'Disable device binding';
+  const form = $('modal-form');
+  form.textContent = '';
+
+  const note = document.createElement('div');
+  note.className = 'warn-box';
+  note.textContent = enable
+    ? 'There is no recovery key. If this Mac is wiped or lost, the vault file can never be opened. Every unlock will require Touch ID or your Mac password.'
+    : 'The vault file will become portable again and can be opened with your password on other computers.';
+
+  const fReal = createFormField('Master password', 'realPass', '', 'password', '••••••••', true);
+  const fDecoy = createFormField('Secondary password', 'decoyPass', '', 'password', '••••••••', true);
+
+  const errBox = document.createElement('div');
+  errBox.className = 'error-box hidden';
+
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'submit';
+  submitBtn.className = 'btn btn-primary btn-lg btn-block';
+  submitBtn.textContent = enable ? 'Approve & bind' : 'Disable binding';
+
+  form.append(note, fReal, fDecoy, errBox, submitBtn);
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    errBox.classList.add('hidden');
+    const realPassword = form.elements.realPass.value;
+    const decoyPassword = form.elements.decoyPass.value;
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = enable ? 'Verifying...' : 'Updating...';
+    try {
+      const res = await sendMsg({
+        type: enable ? 'ENABLE_DEVICE_BIND' : 'DISABLE_DEVICE_BIND',
+        realPassword,
+        decoyPassword,
+      });
+      if (!res || !res.ok) {
+        errBox.textContent = res?.error || 'Operation failed.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      deviceBindInfo = res.deviceBind || { available: deviceBindInfo.available, enabled: enable };
+      $('toggle-device-bind').checked = Boolean(deviceBindInfo.enabled);
+      setPillText(
+        'lock-storage-pill',
+        deviceBindInfo.enabled ? 'Bound to this Mac · encrypted' : 'Local disk · encrypted'
+      );
+      closeModal();
+      showToast(enable ? 'Vault bound to this Mac' : 'Device binding disabled', 3400);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = enable ? 'Approve & bind' : 'Disable binding';
+    }
+  };
+
+  $('modal-overlay').classList.remove('hidden');
+  setTimeout(() => fReal.querySelector('input')?.focus(), 40);
+}
+
+$('toggle-device-bind').addEventListener('change', (e) => {
+  const enable = e.target.checked;
+  // Keep switch reflecting persisted state until modal confirms
+  e.target.checked = !enable;
+  openDeviceBindModal(enable);
+});
+
+$('btn-toggle-unlock-vis').addEventListener('click', () => {
+  const inp = $('unlock-password');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+});
+
+$('btn-lock-now').addEventListener('click', async () => {
+  await sendMsg({ type: 'LOCK' });
+  vaultData = null;
+  await refreshState();
+});
+
+$('btn-wipe-traces').addEventListener('click', async () => {
+  if (!confirm('Wipe browser history, cookies, cache, and downloads right now?')) return;
+  const res = await sendMsg({ type: 'WIPE_BROWSER_NOW' });
+  showToast(res.wiped ? 'Browser traces wiped' : 'Wipe failed');
+});
+
+$('search-input').addEventListener('input', (e) => {
+  searchQuery = e.target.value.trim();
+  $('btn-search-clear').classList.toggle('hidden', !searchQuery);
+  renderPasswords();
+  renderTotpList();
+  renderPasskeys();
+  renderCookies();
+  renderNotes();
+  renderBookmarks();
+  renderHistory();
+});
+
+$('btn-search-clear').addEventListener('click', () => {
+  $('search-input').value = '';
+  searchQuery = '';
+  $('btn-search-clear').classList.add('hidden');
+  renderPasswords();
+  renderTotpList();
+  renderPasskeys();
+  renderCookies();
+  renderNotes();
+  renderBookmarks();
+  renderHistory();
+  $('search-input').focus();
+});
+
+document.querySelectorAll('.sub-seg-btn').forEach((segBtn) => {
+  segBtn.addEventListener('click', () => {
+    const target = segBtn.dataset.sub;
+    document.querySelectorAll('.sub-seg-btn').forEach((b) => b.classList.toggle('active', b === segBtn));
+    $('sub-passwords').classList.toggle('hidden', target !== 'passwords');
+    $('sub-totp').classList.toggle('hidden', target !== 'totp');
+    $('sub-passkeys').classList.toggle('hidden', target !== 'passkeys');
+  });
+});
+
+$('btn-open-qr-scanner').addEventListener('click', async () => {
+  await ensureCookiePermission();
+  await refreshActiveTab();
+
+  // Inject directly from popup click handler (preserves Firefox MV3 activeTab user gesture!)
+  if (activeTab && activeTab.id && api.scripting && typeof api.scripting.executeScript === 'function') {
+    try {
+      await api.scripting.executeScript({
+        target: { tabId: activeTab.id },
+        files: ['/src/screen-qr-overlay.js'],
+      });
+      window.close();
+      return;
+    } catch (err) {
+      // Fall through to standalone scanner only if this page truly blocks scripting (e.g. addons.mozilla.org)
+      showToast(err?.message || 'Cannot access this page, opening scanner window...');
+    }
+  }
+
+  // Fallback for internal tabs (about:, chrome:, addons.mozilla.org)
+  const url = api.runtime.getURL('src/scanner.html');
+  try {
+    await api.windows.create({
+      url,
+      type: 'popup',
+      width: 430,
+      height: 590,
+    });
+  } catch {
+    api.tabs.create({ url });
+  }
+});
+
+$('btn-add-totp-manual').addEventListener('click', () => openManualTotpModal());
+$('btn-add-passkey').addEventListener('click', () => openPasskeyModal());
+
+document.querySelectorAll('.tab').forEach((tabBtn) => {
+  tabBtn.addEventListener('click', () => {
+    closeFloating();
+    currentTab = tabBtn.dataset.tab;
+    document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
+    document.querySelectorAll('.pane').forEach((p) => {
+      p.classList.toggle('hidden', p.id !== `tab-${currentTab}`);
+    });
+  });
+});
+
+$('btn-add-password').addEventListener('click', () => openPasswordModal());
+$('btn-add-note').addEventListener('click', () => openNoteModal());
+$('btn-add-bookmark').addEventListener('click', () => openBookmarkModal());
+
+$('btn-grant-cookie-perm').addEventListener('click', async () => {
+  const ok = await ensureCookiePermission();
+  await updateCookiePermBanner();
+  if (ok) {
+    const res = await sendMsg({ type: 'ABSORB_COOKIES', wipeAfter: false });
+    if (res.ok) {
+      vaultData = res.data;
+      updateStatsStrip();
+      renderCookies();
+      showToast(`Synced ${res.captured} cookies`);
+    }
+  }
+});
+
+$('toggle-cookie-vault').addEventListener('change', async (e) => {
+  if (e.target.checked) {
+    const ok = await ensureCookiePermission();
+    if (!ok) {
+      e.target.checked = false;
+      showToast('Cookie access permission not granted');
+      return;
+    }
+  }
+  vaultData.settings.cookieVaultEnabled = e.target.checked;
+  await persistVault();
+  showToast(
+    e.target.checked
+      ? 'Automatic session sync enabled'
+      : 'Automatic session sync disabled'
+  );
+});
+
+$('toggle-auto-reload').addEventListener('change', async (e) => {
+  vaultData.settings.autoReloadTabsOnUnlock = e.target.checked;
+  await persistVault();
+  showToast(e.target.checked ? 'Tabs will reload on unlock' : 'Auto tab reload disabled');
+});
+
+$('btn-sync-cookies').addEventListener('click', async () => {
+  const ok = await ensureCookiePermission();
+  if (!ok) {
+    showToast('Cookie access permission not granted');
+    return;
+  }
+  const res = await sendMsg({ type: 'ABSORB_COOKIES', wipeAfter: false });
+  if (res.ok) {
+    vaultData = res.data;
+    if (res.liveStats) liveStats = res.liveStats;
+    updateStatsStrip();
+    renderCookies();
+    showToast(`Synced ${res.captured} cookies (vault total: ${res.totalInVault})`);
+  } else {
+    showToast(res.error || 'Could not read cookies');
+  }
+});
+
+$('btn-absorb-cookies').addEventListener('click', async () => {
+  const ok = await ensureCookiePermission();
+  if (!ok) {
+    showToast('Cookie access permission not granted');
+    return;
+  }
+  const res = await sendMsg({ type: 'ABSORB_COOKIES', wipeAfter: true });
+  if (res.ok) {
+    vaultData = res.data;
+    if (res.liveStats) liveStats = res.liveStats;
+    updateStatsStrip();
+    renderCookies();
+    showToast(`Vaulted ${res.captured} cookies and cleared browser`);
+  } else {
+    showToast(res.error || 'Could not read cookies');
+  }
+});
+
+$('btn-restore-cookies').addEventListener('click', async () => {
+  const ok = await ensureCookiePermission();
+  if (!ok) {
+    showToast('Cookie access permission not granted');
+    return;
+  }
+  const res = await sendMsg({ type: 'RESTORE_COOKIES', reloadTabs: true });
+  if (res.ok) {
+    if (res.liveStats) liveStats = res.liveStats;
+    renderCookies();
+    const extra = res.reloadedTabs > 0 ? ` • ${res.reloadedTabs} tabs reloaded` : '';
+    showToast(`Verified ${res.restored}/${res.requested} cookies${extra}`, 3200);
+  } else {
+    showToast(res.error || 'Restore failed');
+  }
+});
+
+$('toggle-history-vault').addEventListener('change', async (e) => {
+  vaultData.settings.historyVaultEnabled = e.target.checked;
+  await persistVault();
+  showToast(
+    e.target.checked
+      ? 'Automatic history sync enabled'
+      : 'Automatic history sync disabled'
+  );
+});
+
+$('toggle-history-shield').addEventListener('change', async (e) => {
+  vaultData.settings.historyShieldEnabled = e.target.checked;
+  await persistVault();
+  showToast(e.target.checked ? 'Live history shield enabled' : 'Live history shield disabled');
+});
+
+$('btn-sync-history').addEventListener('click', async () => {
+  const res = await sendMsg({ type: 'ABSORB_HISTORY', wipeAfter: false });
+  if (res.ok) {
+    vaultData = res.data;
+    if (res.liveStats) liveStats = res.liveStats;
+    updateStatsStrip();
+    renderHistory();
+    showToast(`History synced (+${res.added} new • vault: ${vaultData.history.length})`);
+  } else {
+    showToast(res.error || 'Sync failed');
+  }
+});
+
+$('btn-restore-history').addEventListener('click', async () => {
+  const res = await sendMsg({ type: 'RESTORE_HISTORY' });
+  if (res.ok) {
+    if (res.liveStats) liveStats = res.liveStats;
+    renderHistory();
+    showToast(`Restored ${res.restored}/${res.requested} entries (browser: ${res.browserTotal})`, 3200);
+  } else {
+    showToast(res.error || 'Restore failed');
+  }
+});
+
+$('btn-absorb-history').addEventListener('click', async () => {
+  const res = await sendMsg({ type: 'ABSORB_HISTORY', wipeAfter: true });
+  if (res.ok) {
+    vaultData = res.data;
+    if (res.liveStats) liveStats = res.liveStats;
+    updateStatsStrip();
+    renderHistory();
+    showToast('History vaulted and cleared from browser');
+  } else {
+    showToast(res.error || 'Operation failed');
+  }
+});
+
+$('btn-clear-vault-history').addEventListener('click', async () => {
+  if (!confirm('Delete all encrypted history entries from your vault?')) return;
+  vaultData.history = [];
+  await persistVault();
+  renderHistory();
+  showToast('Vaulted history cleared');
+});
+
+$('btn-absorb-bookmarks').addEventListener('click', async () => {
+  const wipe = confirm(
+    'Browser bookmarks will be copied into your encrypted vault. Remove them from the browser afterward?\n(OK = Vault & remove from browser, Cancel = Copy to vault only)'
+  );
+  const res = await sendMsg({ type: 'ABSORB_BOOKMARKS', wipeAfter: wipe });
+  if (res.ok) {
+    vaultData = res.data;
+    updateStatsStrip();
+    renderBookmarks();
+    showToast(`Added ${res.added} bookmark(s) to vault`);
+  } else {
+    showToast(res.error || 'Operation failed');
+  }
+});
+
+['gen-length', 'gen-upper', 'gen-lower', 'gen-digits', 'gen-symbols'].forEach((id) => {
+  $(id).addEventListener('input', refreshGenerator);
+});
+$('btn-gen-refresh').addEventListener('click', refreshGenerator);
+$('btn-gen-copy').addEventListener('click', () => {
+  copySecret($('gen-output').textContent, 'Generated password copied');
+});
+
+function openChangePasswordModal() {
+  let target = 'primary';
+
+  $('modal-title').textContent = 'Change Password';
+  const form = $('modal-form');
+  form.textContent = '';
+
+  const seg = document.createElement('div');
+  seg.className = 'seg sub-segment';
+  seg.style.setProperty('--n', '2');
+  const btnPrimary = document.createElement('button');
+  btnPrimary.type = 'button';
+  btnPrimary.className = 'sub-seg-btn active';
+  btnPrimary.textContent = 'Master';
+  const btnSecondary = document.createElement('button');
+  btnSecondary.type = 'button';
+  btnSecondary.className = 'sub-seg-btn';
+  btnSecondary.textContent = 'Secondary';
+  const segThumb = document.createElement('span');
+  segThumb.className = 'seg-thumb';
+  seg.append(btnPrimary, btnSecondary, segThumb);
+
+  const fCur = createFormField('Current master password', 'curPass', '', 'password', '••••••••', true);
+  const fNew = createFormField('New master password', 'newPass', '', 'password', '••••••••', true);
+  const sBar = document.createElement('div');
+  sBar.className = 'strength-bar';
+  sBar.id = 'cp-strength-bar';
+  for (let i = 0; i < 4; i++) sBar.appendChild(document.createElement('span'));
+  fNew.appendChild(sBar);
+  const fNew2 = createFormField('Confirm new password', 'newPass2', '', 'password', '••••••••', true);
+
+  const errBox = document.createElement('div');
+  errBox.className = 'error-box hidden';
+
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'submit';
+  submitBtn.className = 'btn btn-primary btn-lg btn-block';
+  submitBtn.textContent = 'Update password';
+
+  fNew.querySelector('input').addEventListener('input', (e) => {
+    updateStrengthBar('cp-strength-bar', e.target.value);
+  });
+
+  const switchTarget = (next) => {
+    target = next;
+    btnPrimary.classList.toggle('active', next === 'primary');
+    btnSecondary.classList.toggle('active', next === 'secondary');
+    fNew.querySelector('label').textContent =
+      next === 'primary' ? 'New master password' : 'New secondary password';
+    errBox.classList.add('hidden');
+  };
+  btnPrimary.addEventListener('click', () => switchTarget('primary'));
+  btnSecondary.addEventListener('click', () => switchTarget('secondary'));
+
+  form.append(seg, fCur, fNew, fNew2, errBox, submitBtn);
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    errBox.classList.add('hidden');
+    const curPass = form.elements.curPass.value;
+    const newPass = form.elements.newPass.value;
+    const newPass2 = form.elements.newPass2.value;
+
+    if (newPass !== newPass2) {
+      errBox.textContent = 'New passwords do not match.';
+      errBox.classList.remove('hidden');
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Encrypting...';
+    try {
+      const res = await sendMsg({
+        type: 'CHANGE_PASSWORD',
+        target,
+        currentPassword: curPass,
+        newPassword: newPass,
+      });
+      if (!res || !res.ok) {
+        errBox.textContent = res?.error || 'Could not update password.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      if (res.bioCleared) {
+        bioInfo.enrolled = false;
+        const bioToggle = $('toggle-bio-unlock');
+        if (bioToggle) bioToggle.checked = false;
+      }
+      closeModal();
+      showToast(
+        res.bioCleared
+          ? 'Password updated (Touch ID reset; re-enable in Settings)'
+          : target === 'primary'
+          ? 'Master password updated'
+          : 'Secondary password updated',
+        3600
+      );
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Update password';
+    }
+  };
+
+  $('modal-overlay').classList.remove('hidden');
+}
+
+$('btn-change-password').addEventListener('click', openChangePasswordModal);
+
+$('btn-save-settings').addEventListener('click', async () => {
+  vaultData.settings = {
+    ...vaultData.settings,
+    settingsVersion: 3,
+    autoLockMinutes: Math.max(0, Number($('set-autolock').value) || 0),
+    lockOnSleepEnabled: $('set-lock-on-sleep').checked,
+    clipboardClearSeconds: Math.max(5, Number($('set-clipclear').value) || 20),
+    maxFailedAttempts: Math.max(2, Math.min(10, Number($('set-maxfails').value) || 3)),
+    autoTotpPromptEnabled: $('set-auto-totp-prompt').checked,
+    passkeyAutoInterceptEnabled: $('set-passkey-intercept').checked,
+    autoLoginPromptEnabled: $('set-auto-login-prompt').checked,
+    panicWipeRealVault: $('set-panic-wipe-vault').checked,
+    panicWipeBrowserData: $('set-panic-wipe-browser').checked,
+  };
+  await persistVault();
+  showToast('Settings saved');
+});
+
+$('btn-export-vault').addEventListener('click', async () => {
+  const res = await sendMsg({ type: 'EXPORT_VAULT' });
+  if (!res.ok) {
+    showToast(res.error || 'Export failed');
+    return;
+  }
+  const bytes = base64ToBytes(res.b64);
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `falsefloor-backup-${new Date().toISOString().slice(0, 10)}.vault`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('.vault backup downloaded');
+});
+
+$('btn-import-vault').addEventListener('click', triggerImportVault);
+$('btn-setup-import').addEventListener('click', triggerImportVault);
+$('btn-lock-import').addEventListener('click', triggerImportVault);
+
+$('file-import-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const buf = await file.arrayBuffer();
+  const b64 = bytesToBase64(new Uint8Array(buf));
+  const res = await sendMsg({ type: 'IMPORT_VAULT', b64 });
+  if (!res.ok) {
+    showToast(res.error || 'Import failed');
+    return;
+  }
+  showToast('.vault loaded — unlock with your password');
+  await refreshState();
+});
+
+$('btn-reset-all').addEventListener('click', async () => {
+  if (!confirm('WARNING: Your entire encrypted vault will be permanently shredded and reset. Continue?')) return;
+  await sendMsg({ type: 'RESET_ALL' });
+  vaultData = null;
+  showToast('Vault reset');
+  await refreshState();
+});
+
+$('btn-lock-reset').addEventListener('click', async () => {
+  if (!confirm('Permanently delete the current vault and return to setup?')) return;
+  await sendMsg({ type: 'RESET_ALL' });
+  vaultData = null;
+  showToast('Vault reset');
+  await refreshState();
+});
+
+// Import runs in its own window: Firefox closes the toolbar popup when a file picker opens
+async function openImportWindow() {
+  const url = api.runtime.getURL('src/import.html');
+  try {
+    await api.windows.create({ url, type: 'popup', width: 460, height: 680 });
+  } catch {
+    await api.tabs.create({ url });
+  }
+  window.close();
+}
+
+$('btn-import-external').addEventListener('click', openImportWindow);
+$('btn-menu-import').addEventListener('click', openImportWindow);
+
+// Boot
+initWidgets();
+refreshState();

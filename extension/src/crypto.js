@@ -1,0 +1,510 @@
+// Falsefloor encrypted container: fixed-size dual-slot (VeraCrypt-style), AES-256-GCM.
+// Key derivation: Argon2id (memory-hard, GPU-resistant) with transparent fallback to legacy PBKDF2.
+// Slots carry NO visible version marker, so a shredded slot stays indistinguishable from a live one.
+// Supports transparent Gzip compression (NVZ1) with full backwards compatibility for NVLT.
+
+import './vendor/hash-wasm-argon2.umd.min.js';
+
+export const SLOT_SIZE = 1048576; // 1 MB per slot
+export const CONTAINER_SIZE = SLOT_SIZE * 2; // 2 MB total fixed-size container
+const SALT_LEN = 32;
+const IV_LEN = 12;
+const TAG_LEN = 16;
+const HEADER_LEN = 8; // 4-byte magic ("NVZ1" or "NVLT") + 4-byte uint32 payload length
+const PLAINTEXT_SIZE = SLOT_SIZE - SALT_LEN - IV_LEN - TAG_LEN;
+const MAX_PAYLOAD_BYTES = PLAINTEXT_SIZE - HEADER_LEN;
+const PBKDF2_ITERATIONS = 310000;
+const MAGIC_RAW = new Uint8Array([0x4e, 0x56, 0x4c, 0x54]); // "NVLT" (uncompressed JSON)
+const MAGIC_GZ = new Uint8Array([0x4e, 0x56, 0x5a, 0x31]); // "NVZ1" (gzip-compressed JSON)
+
+export const KDF_ARGON2ID = 'argon2id';
+export const KDF_PBKDF2 = 'pbkdf2';
+// Argon2id parameters are fixed (not stored in the file). Changing them requires a new KDF id.
+export const ARGON2_PARAMS = Object.freeze({ iterations: 3, memorySize: 65536, parallelism: 1, hashLength: 32 });
+
+export class KdfUnavailableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'KdfUnavailableError';
+    this.code = 'KDF_UNAVAILABLE';
+  }
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export function randomBytes(length) {
+  const out = new Uint8Array(length);
+  // Web Crypto getRandomValues caps at 65,536 bytes per call.
+  const chunk = 65536;
+  for (let offset = 0; offset < length; offset += chunk) {
+    const slice = out.subarray(offset, Math.min(offset + chunk, length));
+    crypto.getRandomValues(slice);
+  }
+  return out;
+}
+
+// Uniform CSPRNG integer in [0, max) using rejection sampling (eliminates modulo bias)
+function randomInt(max) {
+  if (max <= 1) return 0;
+  const limit = Math.floor(0x100000000 / max) * max;
+  const buf = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(buf);
+    if (buf[0] < limit) {
+      return buf[0] % max;
+    }
+  }
+}
+
+async function gzipCompress(bytes) {
+  if (typeof CompressionStream === 'undefined') return null;
+  try {
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const out = await new Response(cs.readable).arrayBuffer();
+    return new Uint8Array(out);
+  } catch {
+    return null;
+  }
+}
+
+async function gzipDecompress(bytes) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('DecompressionStream unavailable');
+  }
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  const out = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(out);
+}
+
+function matchesMagic(buf, magic) {
+  for (let i = 0; i < magic.length; i++) {
+    if (buf[i] !== magic[i]) return false;
+  }
+  return true;
+}
+
+const DEVICE_BIND_DOMAIN = 'keystone-device-bind-v1\0';
+
+async function combinePasswordMaterial(password, deviceSecret) {
+  if (!deviceSecret) {
+    return encoder.encode(password);
+  }
+  if (!(deviceSecret instanceof Uint8Array) || deviceSecret.length !== 32) {
+    throw new Error('Invalid device secret length.');
+  }
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    deviceSecret,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const msgBytes = encoder.encode(DEVICE_BIND_DOMAIN + password);
+  try {
+    const mac = await crypto.subtle.sign('HMAC', hmacKey, msgBytes);
+    return new Uint8Array(mac);
+  } finally {
+    msgBytes.fill(0);
+  }
+}
+
+async function computeBindTag(deviceSecret) {
+  if (!deviceSecret) return '0';
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', deviceSecret));
+  let hex = '';
+  for (let i = 0; i < 8; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+async function derivePbkdf2Key(password, salt, deviceSecret = null) {
+  const material = await combinePasswordMaterial(password, deviceSecret);
+  try {
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      material,
+      { name: 'PBKDF2' },
+      false,
+      ['deriveKey']
+    );
+
+    return await crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt,
+        iterations: PBKDF2_ITERATIONS,
+        hash: 'SHA-512',
+      },
+      keyMaterial,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  } finally {
+    material.fill(0);
+  }
+}
+
+export function isArgon2Available() {
+  return typeof globalThis.hashwasm?.argon2id === 'function' && typeof WebAssembly !== 'undefined';
+}
+
+// Raw Argon2id output (exported for test vectors only)
+export async function argon2idRaw(password, salt, params = ARGON2_PARAMS) {
+  if (!isArgon2Available()) {
+    throw new KdfUnavailableError('Argon2 module failed to load.');
+  }
+  try {
+    return await globalThis.hashwasm.argon2id({
+      password: typeof password === 'string' ? encoder.encode(password) : password,
+      salt,
+      iterations: params.iterations,
+      memorySize: params.memorySize,
+      parallelism: params.parallelism,
+      hashLength: params.hashLength,
+      outputType: 'binary',
+    });
+  } catch (err) {
+    throw new KdfUnavailableError(`Argon2 failed to execute: ${err?.message || err}`);
+  }
+}
+
+async function deriveArgon2Key(password, salt, deviceSecret = null) {
+  const material = await combinePasswordMaterial(password, deviceSecret);
+  let raw = null;
+  try {
+    raw = await argon2idRaw(material, salt);
+    return await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  } finally {
+    material.fill(0);
+    if (raw) raw.fill(0);
+  }
+}
+
+// --- Session key cache --------------------------------------------------------------------
+// Deriving a 64 MiB Argon2id key on every autosave would burn CPU/battery, so the derived
+// (non-extractable) CryptoKey is cached per slot salt while the vault is unlocked.
+// clearKeyCache() MUST be called on lock.
+const keyCache = new Map();
+const MAX_CACHED_KEYS = 6;
+
+function cacheId(salt, kdf, bindTag) {
+  let hex = '';
+  for (let i = 0; i < salt.length; i++) hex += salt[i].toString(16).padStart(2, '0');
+  return `${kdf}:${bindTag}:${hex}`;
+}
+
+function cacheGet(salt, kdf, password, bindTag) {
+  const hit = keyCache.get(cacheId(salt, kdf, bindTag));
+  return hit && hit.password === password ? hit.key : null;
+}
+
+function cachePut(salt, kdf, password, bindTag, key) {
+  if (keyCache.size >= MAX_CACHED_KEYS) {
+    keyCache.delete(keyCache.keys().next().value);
+  }
+  keyCache.set(cacheId(salt, kdf, bindTag), { password, key });
+}
+
+export function clearKeyCache() {
+  keyCache.clear();
+}
+
+async function getKey(password, salt, kdf, deviceSecret = null, bindTag = null) {
+  const tag = bindTag ?? (await computeBindTag(deviceSecret));
+  const cached = cacheGet(salt, kdf, password, tag);
+  if (cached) return cached;
+  const key =
+    kdf === KDF_PBKDF2
+      ? await derivePbkdf2Key(password, salt, deviceSecret)
+      : await deriveArgon2Key(password, salt, deviceSecret);
+  cachePut(salt, kdf, password, tag, key);
+  return key;
+}
+
+// options.reuseFrom: existing slot bytes. If its salt already has a cached key for this password,
+// the salt + key are reused (fresh random IV every time) so autosaves stay instant.
+// options.kdf: KDF_ARGON2ID (default) or KDF_PBKDF2 (legacy, tests only).
+// options.deviceSecret: optional 32-byte Uint8Array hardware secret (Secure Enclave binding).
+export async function encryptSlot(password, dataObj, options = {}) {
+  const kdf = options.kdf === KDF_PBKDF2 ? KDF_PBKDF2 : KDF_ARGON2ID;
+  const deviceSecret = options.deviceSecret || null;
+  const bindTag = await computeBindTag(deviceSecret);
+  const jsonBytes = encoder.encode(JSON.stringify(dataObj));
+  const compressed = await gzipCompress(jsonBytes);
+  const useGz = compressed && compressed.length < jsonBytes.length;
+  const payload = useGz ? compressed : jsonBytes;
+  const magic = useGz ? MAGIC_GZ : MAGIC_RAW;
+
+  if (payload.length > MAX_PAYLOAD_BYTES) {
+    throw new Error(
+      `Vault capacity exceeded (${payload.length} / ${MAX_PAYLOAD_BYTES} bytes). Remove old items to free space.`
+    );
+  }
+
+  let salt = null;
+  let key = null;
+  const prev = options.reuseFrom;
+  if (prev && prev.length === SLOT_SIZE) {
+    const prevSalt = prev.slice(0, SALT_LEN);
+    const hit = cacheGet(prevSalt, kdf, password, bindTag);
+    if (hit) {
+      salt = prevSalt;
+      key = hit;
+    }
+  }
+  if (!key) {
+    salt = randomBytes(SALT_LEN);
+    key = await getKey(password, salt, kdf, deviceSecret, bindTag);
+  }
+
+  // Fill entire plaintext slot with random padding so ciphertext length never leaks vault size
+  const plaintext = randomBytes(PLAINTEXT_SIZE);
+  plaintext.set(magic, 0);
+  const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
+  view.setUint32(4, payload.length, false);
+  plaintext.set(payload, HEADER_LEN);
+
+  const iv = randomBytes(IV_LEN);
+  const ciphertextBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, tagLength: TAG_LEN * 8 },
+    key,
+    plaintext
+  );
+  const ciphertext = new Uint8Array(ciphertextBuf);
+
+  const slot = new Uint8Array(SLOT_SIZE);
+  slot.set(salt, 0);
+  slot.set(iv, SALT_LEN);
+  slot.set(ciphertext, SALT_LEN + IV_LEN);
+
+  // Best-effort zeroing of plaintext buffer
+  plaintext.fill(0);
+  return slot;
+}
+
+async function tryDecryptWithKey(key, iv, ciphertext) {
+  let plainBuf;
+  try {
+    plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: TAG_LEN * 8 }, key, ciphertext);
+  } catch {
+    return null; // authentication failed -> wrong key
+  }
+  const plain = new Uint8Array(plainBuf);
+  try {
+    const isGz = matchesMagic(plain, MAGIC_GZ);
+    const isRaw = !isGz && matchesMagic(plain, MAGIC_RAW);
+    if (!isGz && !isRaw) return null;
+
+    const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
+    const payloadLen = view.getUint32(4, false);
+    if (payloadLen <= 0 || payloadLen > MAX_PAYLOAD_BYTES) return null;
+
+    const slice = plain.subarray(HEADER_LEN, HEADER_LEN + payloadLen);
+    const jsonBytes = isGz ? await gzipDecompress(slice) : slice;
+    return JSON.parse(decoder.decode(jsonBytes));
+  } catch {
+    return null;
+  } finally {
+    plain.fill(0);
+  }
+}
+
+// Returns { data, kdf } or null for a wrong password.
+// Throws KdfUnavailableError if Argon2 cannot run AND the legacy key also fails, so a broken
+// KDF is never mistaken for a wrong password (which would count toward self-destruct).
+export async function decryptSlotDetailed(password, slotBytes, options = {}) {
+  if (!slotBytes || slotBytes.length !== SLOT_SIZE) {
+    return null;
+  }
+  const deviceSecret = options.deviceSecret || null;
+  const bindTag = await computeBindTag(deviceSecret);
+  const salt = slotBytes.slice(0, SALT_LEN);
+  const iv = slotBytes.subarray(SALT_LEN, SALT_LEN + IV_LEN);
+  const ciphertext = slotBytes.subarray(SALT_LEN + IV_LEN);
+
+  let argonError = null;
+  try {
+    const key = await getKey(password, salt, KDF_ARGON2ID, deviceSecret, bindTag);
+    const data = await tryDecryptWithKey(key, iv, ciphertext);
+    if (data) return { data, kdf: KDF_ARGON2ID };
+  } catch (err) {
+    if (err instanceof KdfUnavailableError) argonError = err;
+    else throw err;
+  }
+
+  // Legacy PBKDF2 fallback only applies to pre-Argon2 unbound vaults
+  if (!deviceSecret) {
+    const legacyKey = await getKey(password, salt, KDF_PBKDF2, null, '0');
+    const legacyData = await tryDecryptWithKey(legacyKey, iv, ciphertext);
+    if (legacyData) return { data: legacyData, kdf: KDF_PBKDF2 };
+  }
+
+  if (argonError) throw argonError;
+  return null;
+}
+
+export async function decryptSlot(password, slotBytes, options = {}) {
+  const res = await decryptSlotDetailed(password, slotBytes, options);
+  return res ? res.data : null;
+}
+
+export async function createContainer(realPassword, realData, decoyPassword, decoyData, options = {}) {
+  const slotOpts = options.deviceSecret ? { deviceSecret: options.deviceSecret } : {};
+  const [realSlot, decoySlot] = await Promise.all([
+    encryptSlot(realPassword, realData, slotOpts),
+    encryptSlot(decoyPassword, decoyData, slotOpts),
+  ]);
+
+  const container = new Uint8Array(CONTAINER_SIZE);
+  container.set(realSlot, 0);
+  container.set(decoySlot, SLOT_SIZE);
+  return container;
+}
+
+// Constant-time dual-slot unlock: always evaluates BOTH slots in parallel so unlock latency
+// never leaks whether the real password, secondary password, or wrong password was entered.
+// Returns { slot, data, kdf } or null. May throw KdfUnavailableError (never a "wrong password").
+export async function openContainer(containerBytes, password, options = {}) {
+  if (!containerBytes || containerBytes.length !== CONTAINER_SIZE) {
+    return null;
+  }
+
+  const realSlot = containerBytes.subarray(0, SLOT_SIZE);
+  const decoySlot = containerBytes.subarray(SLOT_SIZE, CONTAINER_SIZE);
+
+  const settled = await Promise.allSettled([
+    decryptSlotDetailed(password, realSlot, options),
+    decryptSlotDetailed(password, decoySlot, options),
+  ]);
+  const [realRes, decoyRes] = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));
+
+  if (realRes) {
+    return { slot: 'real', data: realRes.data, kdf: realRes.kdf };
+  }
+  if (decoyRes) {
+    return { slot: 'decoy', data: decoyRes.data, kdf: decoyRes.kdf };
+  }
+  const failure = settled.find((s) => s.status === 'rejected');
+  if (failure) throw failure.reason;
+  return null;
+}
+
+export async function updateContainerSlot(containerBytes, slotName, password, dataObj, options = {}) {
+  const updated = new Uint8Array(containerBytes);
+  const offset = slotName === 'real' ? 0 : SLOT_SIZE;
+  const previous = containerBytes.subarray(offset, offset + SLOT_SIZE);
+  const newSlot = await encryptSlot(password, dataObj, {
+    reuseFrom: previous,
+    deviceSecret: options.deviceSecret || null,
+  });
+  updated.set(newSlot, offset);
+  return updated;
+}
+
+export function shredRealSlot(containerBytes) {
+  const shredded = new Uint8Array(containerBytes);
+  shredded.set(randomBytes(SLOT_SIZE), 0);
+  return shredded;
+}
+
+export function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const sub = bytes.subarray(i, Math.min(i + chunk, bytes.length));
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function generateId() {
+  const bytes = randomBytes(12);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function bytesToBase64Url(bytes) {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function generatePasskey({ rpId, userName, title }) {
+  const keyPair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  );
+
+  const [privateJwk, spkiBuf] = await Promise.all([
+    crypto.subtle.exportKey('jwk', keyPair.privateKey),
+    crypto.subtle.exportKey('spki', keyPair.publicKey),
+  ]);
+
+  const spkiB64 = bytesToBase64(new Uint8Array(spkiBuf));
+  const pemLines = spkiB64.match(/.{1,64}/g)?.join('\n') || spkiB64;
+  const publicKeyPem = `-----BEGIN PUBLIC KEY-----\n${pemLines}\n-----END PUBLIC KEY-----`;
+
+  const credId = bytesToBase64Url(randomBytes(32));
+  const cleanRp = (rpId || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase();
+
+  return {
+    id: generateId(),
+    credentialId: credId,
+    rpId: cleanRp,
+    userName: (userName || '').trim(),
+    title: (title || cleanRp || 'Passkey').trim(),
+    algorithm: 'ES256',
+    signCount: 0,
+    privateJwk,
+    publicKeyPem,
+    createdAt: Date.now(),
+  };
+}
+
+export function generatePassword({
+  length = 20,
+  upper = true,
+  lower = true,
+  digits = true,
+  symbols = true,
+} = {}) {
+  const sets = [];
+  if (upper) sets.push('ABCDEFGHJKLMNPQRSTUVWXYZ');
+  if (lower) sets.push('abcdefghijkmnopqrstuvwxyz');
+  if (digits) sets.push('23456789');
+  if (symbols) sets.push('!@#$%^&*()-_=+[]{}');
+  if (sets.length === 0) sets.push('abcdefghijkmnopqrstuvwxyz23456789');
+
+  const all = sets.join('');
+  const result = [];
+
+  for (const s of sets) {
+    result.push(s[randomInt(s.length)]);
+  }
+
+  while (result.length < length) {
+    result.push(all[randomInt(all.length)]);
+  }
+
+  // Uniform Fisher-Yates shuffle with rejection-sampled CSPRNG
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+
+  return result.join('');
+}

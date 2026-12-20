@@ -1,0 +1,36 @@
+# Build outputs & signed packages (never commit compiled/signed artifacts)
+dist/
+*.xpi
+*.zip
+
+# Compiled macOS native helper (built locally by native-host/install-mac.sh)
+native-host/nullvault-touchid
+
+# Generated dev previews and test outputs
+dev/preview.html
+dev/preview-import.html
+dev/.results/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Local vaults, secrets, and environment files
+.env
+.env.*
+*.vault
+vault.bin
+.device_key
+.device_key.staged
+.state
+.nullvault/
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

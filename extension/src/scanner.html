@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Falsefloor — 2FA Scanner</title>
+  <link rel="stylesheet" href="scanner.css" />
+</head>
+<body>
+  <div id="scanner-app">
+    <div class="ambient-glow"></div>
+
+    <header class="sc-header">
+      <div class="sc-brand">
+        <div class="shield-mini">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 4h13L20 7.5 16.5 20h-9L4 7.5 5.5 4z"/>
+          </svg>
+        </div>
+        <h1>Falsefloor 2FA</h1>
+      </div>
+      <div class="mode-seg">
+        <button type="button" class="mode-btn active" data-mode="screen">Screen</button>
+        <button type="button" class="mode-btn" data-mode="manual">Manual / Image</button>
+        <button type="button" class="mode-btn" data-mode="camera">Camera</button>
+      </div>
+    </header>
+
+    <main class="sc-body">
+      <!-- CAMERA MODE -->
+      <section id="pane-camera" class="sc-pane">
+        <div class="qr-stage">
+          <video id="qr-video" autoplay playsinline muted></video>
+          <div class="qr-mask">
+            <div class="qr-frame" id="camera-frame">
+              <span class="corner tl"></span>
+              <span class="corner tr"></span>
+              <span class="corner bl"></span>
+              <span class="corner br"></span>
+              <div class="scan-beam"></div>
+            </div>
+          </div>
+          <div id="camera-fallback" class="camera-fallback hidden">
+            <p id="camera-err-text">Waiting for camera permission...</p>
+            <button type="button" id="btn-retry-cam" class="btn btn-primary btn-sm">Open camera</button>
+          </div>
+        </div>
+        <div class="sc-hint" id="camera-status">Hold the QR code inside the square</div>
+      </section>
+
+      <!-- SCREEN CAPTURE MODE -->
+      <section id="pane-screen" class="sc-pane hidden">
+        <div class="screen-stage" id="screen-stage">
+          <img id="screen-preview" class="hidden" alt="" />
+          <div id="screen-crop-box" class="crop-box hidden">
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+          </div>
+          <div id="screen-empty" class="screen-empty">
+            <p>Reads a 2FA QR code directly from the active web page.</p>
+            <button type="button" id="btn-capture-screen" class="btn btn-primary">Capture active tab</button>
+          </div>
+        </div>
+        <div class="screen-actions hidden" id="screen-actions">
+          <button type="button" id="btn-rescan-crop" class="btn btn-primary">Scan square</button>
+          <button type="button" id="btn-recapture-screen" class="btn btn-ghost">Recapture</button>
+        </div>
+        <div class="sc-hint" id="screen-status">Scan automatically or drag the square over the QR code</div>
+      </section>
+
+      <!-- MANUAL / IMAGE UPLOAD MODE -->
+      <section id="pane-manual" class="sc-pane hidden">
+        <form id="form-manual-totp" class="glass-card form-stack">
+          <div class="field">
+            <label for="m-issuer">Service / Site</label>
+            <input id="m-issuer" type="text" placeholder="e.g. GitHub, Discord" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="m-account">Account (optional)</label>
+            <input id="m-account" type="text" placeholder="user@example.com" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="m-secret">2FA secret key or otpauth:// URI</label>
+            <input id="m-secret" type="text" placeholder="JBSWY3DPEHPK3PXP or otpauth://totp/..." required autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary">Save &amp; start</button>
+          <div class="divider"></div>
+          <button type="button" id="btn-upload-qr" class="btn btn-ghost">Upload QR image (.png / .jpg)</button>
+        </form>
+        <input id="file-qr-input" type="file" accept="image/*" class="hidden" />
+      </section>
+
+      <!-- LIVE CODE RESULT VIEW (shown immediately after QR is read!) -->
+      <section id="pane-result" class="sc-pane hidden">
+        <div class="result-card">
+          <div class="result-badge">✓ QR verified and encrypted</div>
+          <div class="result-issuer" id="res-issuer">GitHub</div>
+          <div class="result-account" id="res-account">user@example.com</div>
+
+          <div class="totp-hero">
+            <div class="totp-ring-wrap">
+              <svg class="totp-ring" viewBox="0 0 44 44">
+                <circle class="ring-bg" cx="22" cy="22" r="18" />
+                <circle class="ring-fg" id="res-ring" cx="22" cy="22" r="18" />
+              </svg>
+              <span class="ring-sec" id="res-sec">30</span>
+            </div>
+            <div class="totp-code-big" id="res-code">000 000</div>
+          </div>
+
+          <div class="btn-row-full">
+            <button type="button" id="btn-copy-res" class="btn btn-primary">Copy code</button>
+            <button type="button" id="btn-scan-another" class="btn btn-ghost">Scan another</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="sc-error" class="error-box hidden"></div>
+    </main>
+
+    <canvas id="work-canvas" class="hidden"></canvas>
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script type="module" src="scanner.js"></script>
+</body>
+</html>

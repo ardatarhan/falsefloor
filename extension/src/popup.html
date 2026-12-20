@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="gold">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Falsefloor</title>
+  <script src="theme-boot.js"></script>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div id="app">
+
+    <!-- ============ SETUP ============ -->
+    <section id="view-setup" class="view hidden">
+      <div class="setup-head">
+        <div class="emblem emblem-sm">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 4h13L20 7.5 16.5 20h-9L4 7.5 5.5 4z"/><circle cx="12" cy="10.5" r="2"/><path d="M12 12.5v3.5"/>
+          </svg>
+        </div>
+        <h1>Set up Falsefloor</h1>
+        <p class="muted">Choose two passwords. The primary password opens your real vault.</p>
+        <div id="setup-storage-pill" class="chip"><span class="chip-dot"></span><span class="pill-text">Local</span></div>
+      </div>
+
+      <form id="form-setup" class="setup-form">
+        <div class="field">
+          <label for="setup-real-pass">Master password</label>
+          <input id="setup-real-pass" type="password" placeholder="At least 4 characters" required autocomplete="off" />
+          <div class="strength-bar" id="setup-strength-bar"><span></span><span></span><span></span><span></span></div>
+        </div>
+        <div class="field">
+          <label for="setup-real-pass2">Confirm master password</label>
+          <input id="setup-real-pass2" type="password" required autocomplete="off" />
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <label for="setup-decoy-pass">Secondary password</label>
+          <input id="setup-decoy-pass" type="password" placeholder="Must differ from master password" required autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="setup-decoy-pass2">Confirm secondary password</label>
+          <input id="setup-decoy-pass2" type="password" required autocomplete="off" />
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <div class="row-text"><div class="row-title">Attempt limit</div></div>
+            <input id="setup-max-fails" type="number" min="2" max="10" value="3" data-stepper />
+          </div>
+          <div class="row">
+            <div class="row-text"><div class="row-title">Wipe browser traces</div></div>
+            <label class="switch"><input id="setup-wipe-browser" type="checkbox" checked /><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div id="setup-error" class="error-box hidden"></div>
+
+        <button type="submit" class="btn btn-primary btn-block">Create vault</button>
+        <button type="button" id="btn-setup-import" class="btn btn-ghost btn-block">Load .vault file</button>
+      </form>
+    </section>
+
+    <!-- ============ LOCK ============ -->
+    <section id="view-lock" class="view hidden">
+      <div class="lock-stage">
+        <div class="emblem emblem-lg">
+          <svg class="emblem-dial" viewBox="0 0 120 120" fill="none">
+            <circle cx="60" cy="60" r="56" stroke="currentColor" stroke-opacity=".22" stroke-width="1"/>
+            <circle cx="60" cy="60" r="56" stroke="currentColor" stroke-opacity=".9" stroke-width="1.4" stroke-dasharray="1.2 6.2" stroke-linecap="round"/>
+          </svg>
+          <svg class="emblem-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 4h13L20 7.5 16.5 20h-9L4 7.5 5.5 4z"/><circle cx="12" cy="10.5" r="2"/><path d="M12 12.5v3.5"/>
+          </svg>
+        </div>
+
+        <h1 class="lock-title">Falsefloor</h1>
+        <p class="lock-sub">Vault locked</p>
+
+        <form id="form-unlock" class="lock-form">
+          <div class="pw-field">
+            <svg class="pw-lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>
+            </svg>
+            <input id="unlock-password" type="password" placeholder="Password" required autocomplete="off" />
+            <span class="caps-badge hidden" id="caps-badge">CAPS</span>
+            <button type="button" id="btn-toggle-unlock-vis" class="pw-eye" title="Show / hide" tabindex="-1">
+              <svg class="eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>
+              </svg>
+              <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3l18 18"/><path d="M10.6 5.1A10.5 10.5 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A16.7 16.7 0 0 0 2 12s3.6 7 10 7a9.8 9.8 0 0 0 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+              </svg>
+            </button>
+          </div>
+
+          <div id="unlock-error" class="inline-error hidden"></div>
+
+          <button type="submit" id="btn-unlock-submit" class="btn btn-primary btn-block btn-lg">Unlock</button>
+
+          <button type="button" id="btn-unlock-bio" class="bio-btn hidden">
+            <span class="bio-ring">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12C2 6.5 6.5 2 12 2a10 10 0 0 1 8 4"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/>
+                <path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/><path d="M15 12v3a10 10 0 0 1-.87 4.07"/>
+                <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M12 18.5c-.22.97-.5 1.92-.82 2.84"/>
+              </svg>
+            </span>
+            <span id="btn-unlock-bio-label">Unlock with Touch ID</span>
+          </button>
+        </form>
+      </div>
+
+      <footer class="lock-foot">
+        <div id="lock-storage-pill" class="chip" title="">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="chip-ico">
+            <path d="M12 3l8 3v6c0 4.5-3.2 7.6-8 9-4.8-1.4-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/>
+          </svg>
+          <span class="pill-text">Local</span>
+        </div>
+        <div class="lock-links">
+          <button type="button" id="btn-lock-import" class="link-btn">Load .vault</button>
+          <span class="dot-sep">·</span>
+          <button type="button" id="btn-lock-reset" class="link-btn link-danger">Reset</button>
+        </div>
+      </footer>
+    </section>
+
+    <!-- ============ VAULT ============ -->
+    <section id="view-vault" class="view hidden">
+      <header class="topbar">
+        <div class="brand-mark" title="Falsefloor">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.5 4h13L20 7.5 16.5 20h-9L4 7.5 5.5 4z"/><circle cx="12" cy="10.5" r="1.8"/>
+          </svg>
+        </div>
+        <div class="search-wrap">
+          <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="search-input" type="text" placeholder="Search vault" autocomplete="off" />
+          <button type="button" id="btn-search-clear" class="search-clear hidden" title="Clear">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <button id="btn-more" class="icon-btn" title="More actions" aria-haspopup="menu">
+          <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+        </button>
+        <button id="btn-lock-now" class="icon-btn lock-btn" title="Lock vault">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>
+          </svg>
+        </button>
+      </header>
+
+      <!-- Overflow menu (custom popover) -->
+      <div id="more-menu" class="popover hidden" role="menu">
+        <button id="btn-menu-import" class="menu-item" role="menuitem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          Import from another app
+        </button>
+        <button id="btn-wipe-traces" class="menu-item" role="menuitem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          Wipe browser traces
+        </button>
+        <button id="btn-menu-settings" class="menu-item" role="menuitem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          Settings
+        </button>
+      </div>
+
+      <main class="tab-content">
+
+        <!-- ===== Passwords / 2FA / Passkeys ===== -->
+        <div id="tab-passwords" class="pane active">
+          <div class="seg sub-segment" style="--n:3">
+            <button type="button" class="sub-seg-btn active" data-sub="passwords">Passwords</button>
+            <button type="button" class="sub-seg-btn" data-sub="totp">2FA codes</button>
+            <button type="button" class="sub-seg-btn" data-sub="passkeys">Passkeys</button>
+            <span class="seg-thumb"></span>
+          </div>
+
+          <div id="sub-passwords">
+            <div class="section-head">
+              <span class="section-title">Passwords</span>
+              <button id="btn-add-password" class="btn btn-sm btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                New
+              </button>
+            </div>
+            <div id="passwords-list" class="item-list"></div>
+          </div>
+
+          <div id="sub-totp" class="hidden">
+            <div class="section-head">
+              <span class="section-title">Authenticator codes</span>
+              <div class="btn-row">
+                <button id="btn-add-totp-manual" class="btn btn-sm btn-ghost">Manual</button>
+                <button id="btn-open-qr-scanner" class="btn btn-sm btn-primary">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><line x1="4" y1="12" x2="20" y2="12"/></svg>
+                  Scan QR
+                </button>
+              </div>
+            </div>
+            <div id="totp-list" class="item-list"></div>
+          </div>
+
+          <div id="sub-passkeys" class="hidden">
+            <div class="section-head">
+              <span class="section-title">Passkeys</span>
+              <button id="btn-add-passkey" class="btn btn-sm btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                Generate
+              </button>
+            </div>
+            <div id="passkeys-list" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- ===== Sessions (cookies) ===== -->
+        <div id="tab-cookies" class="pane hidden">
+          <div id="cookie-perm-banner" class="error-box perm-banner hidden">
+            <span>Cookie access permission required</span>
+            <button type="button" id="btn-grant-cookie-perm" class="btn btn-sm btn-primary">Grant</button>
+          </div>
+
+          <div class="sync-card">
+            <div class="sync-col">
+              <div class="sync-num" id="browser-cookies-count">0</div>
+              <div class="sync-lbl">In browser</div>
+            </div>
+            <div class="sync-arrow">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14M15 5l4 4-4 4M19 15H5M9 11l-4 4 4 4"/></svg>
+            </div>
+            <div class="sync-col">
+              <div class="sync-num accent" id="cookies-count">0</div>
+              <div class="sync-lbl">In vault</div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-title">Automatic session sync</div>
+                <div class="row-desc">Sessions encrypt live and wipe from browser on lock</div>
+              </div>
+              <label class="switch"><input id="toggle-cookie-vault" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Reload open tabs on unlock</div></div>
+              <label class="switch"><input id="toggle-auto-reload" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <button id="btn-sync-cookies" class="tool-btn" title="Copy browser cookies into vault without wiping browser">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15 6.7L3 16M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+              Sync
+            </button>
+            <button id="btn-restore-cookies" class="tool-btn tool-primary" title="Restore all vaulted cookies to browser">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>
+              Restore
+            </button>
+            <button id="btn-absorb-cookies" class="tool-btn" title="Capture into vault and clear from browser">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V8M7 13l5-5 5 5M5 4h14"/></svg>
+              Pull &amp; wipe
+            </button>
+          </div>
+
+          <div class="section-head"><span class="section-title">Sites</span></div>
+          <div id="cookies-list" class="item-list"></div>
+        </div>
+
+        <!-- ===== History ===== -->
+        <div id="tab-history" class="pane hidden">
+          <div class="sync-card">
+            <div class="sync-col">
+              <div class="sync-num" id="browser-history-count">0</div>
+              <div class="sync-lbl">In browser</div>
+            </div>
+            <div class="sync-arrow">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h14M15 5l4 4-4 4M19 15H5M9 11l-4 4 4 4"/></svg>
+            </div>
+            <div class="sync-col">
+              <div class="sync-num accent" id="vault-history-count">0</div>
+              <div class="sync-lbl">In vault</div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="row">
+              <div class="row-text">
+                <div class="row-title">Automatic history sync</div>
+                <div class="row-desc">Visits encrypt live and clear from browser on lock</div>
+              </div>
+              <label class="switch"><input id="toggle-history-vault" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Live history shield</div></div>
+              <label class="switch"><input id="toggle-history-shield" type="checkbox" /><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <button id="btn-sync-history" class="tool-btn" title="Copy browser history into vault without clearing browser">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15 6.7L3 16M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+              Sync
+            </button>
+            <button id="btn-restore-history" class="tool-btn tool-primary" title="Restore vaulted history to browser">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>
+              Restore
+            </button>
+            <button id="btn-absorb-history" class="tool-btn" title="Capture into vault and wipe browser history">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V8M7 13l5-5 5 5M5 4h14"/></svg>
+              Pull &amp; wipe
+            </button>
+            <button id="btn-clear-vault-history" class="tool-btn tool-danger" title="Delete vaulted history">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+              Clear
+            </button>
+          </div>
+
+          <div class="section-head"><span class="section-title">History</span></div>
+          <div id="history-list" class="item-list"></div>
+        </div>
+
+        <!-- ===== Bookmarks ===== -->
+        <div id="tab-bookmarks" class="pane hidden">
+          <div class="section-head">
+            <span class="section-title">Bookmarks</span>
+            <div class="btn-row">
+              <button id="btn-absorb-bookmarks" class="btn btn-sm btn-ghost">Pull</button>
+              <button id="btn-add-bookmark" class="btn btn-sm btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                Add
+              </button>
+            </div>
+          </div>
+          <div id="bookmarks-list" class="item-list"></div>
+        </div>
+
+        <!-- ===== Notes ===== -->
+        <div id="tab-notes" class="pane hidden">
+          <div class="section-head">
+            <span class="section-title">Secure notes</span>
+            <button id="btn-add-note" class="btn btn-sm btn-primary">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              New note
+            </button>
+          </div>
+          <div id="notes-list" class="item-list"></div>
+        </div>
+
+        <!-- ===== Generator ===== -->
+        <div id="tab-generator" class="pane hidden">
+          <div class="gen-card">
+            <code id="gen-output"></code>
+            <div class="strength-row">
+              <div class="strength-bar" id="gen-strength-bar"><span></span><span></span><span></span><span></span></div>
+              <span id="gen-strength-label" class="strength-label">Very strong</span>
+            </div>
+            <div class="btn-row-full">
+              <button id="btn-gen-copy" class="btn btn-primary">Copy</button>
+              <button id="btn-gen-refresh" class="btn btn-ghost">Regenerate</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="row row-stack">
+              <div class="range-head">
+                <span class="row-title">Length</span>
+                <strong id="gen-len-val" class="accent-val">20</strong>
+              </div>
+              <input id="gen-length" type="range" min="8" max="48" value="20" />
+            </div>
+          </div>
+
+          <div class="checks-grid">
+            <label class="toggle-chip"><input id="gen-upper" type="checkbox" checked /><span><i></i>A–Z</span></label>
+            <label class="toggle-chip"><input id="gen-lower" type="checkbox" checked /><span><i></i>a–z</span></label>
+            <label class="toggle-chip"><input id="gen-digits" type="checkbox" checked /><span><i></i>0–9</span></label>
+            <label class="toggle-chip"><input id="gen-symbols" type="checkbox" checked /><span><i></i>!@#$</span></label>
+          </div>
+        </div>
+
+        <!-- ===== Settings ===== -->
+        <div id="tab-settings" class="pane hidden">
+          <div class="group-label">Security</div>
+          <div class="group">
+            <div id="settings-bio-row" class="row hidden">
+              <div class="row-text"><div class="row-title" id="settings-bio-label">Touch ID</div><div class="row-desc">Unlock vault with fingerprint</div></div>
+              <label class="switch"><input id="toggle-bio-unlock" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div id="settings-device-bind-row" class="row hidden">
+              <div class="row-text"><div class="row-title">Bind to this Mac</div><div class="row-desc">Vault file cannot open on another computer</div></div>
+              <label class="switch"><input id="toggle-device-bind" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Auto-detect 2FA prompts</div><div class="row-desc">Show floating code card when a site asks for 2FA</div></div>
+              <label class="switch"><input id="set-auto-totp-prompt" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Intercept website passkeys</div><div class="row-desc">Save and sign in with WebAuthn passkeys in Falsefloor</div></div>
+              <label class="switch"><input id="set-passkey-intercept" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Auto-fill &amp; save logins</div><div class="row-desc">Offer to fill saved logins and save new passwords</div></div>
+              <label class="switch"><input id="set-auto-login-prompt" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Lock on sleep &amp; screen lock</div><div class="row-desc">Save, wipe browser data, and lock when device sleeps or locks</div></div>
+              <label class="switch"><input id="set-lock-on-sleep" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Inactivity auto-lock</div><div class="row-desc">Save, wipe history &amp; cookies, and lock when browser is idle</div></div>
+              <select id="set-autolock" data-cselect>
+                <option value="0">Until browser closes</option>
+                <option value="5">5 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">60 minutes</option>
+              </select>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Clear clipboard</div><div class="row-desc">Seconds before wiping copied secrets</div></div>
+              <input id="set-clipclear" type="number" min="5" max="120" value="20" data-stepper data-step="5" />
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Attempt limit</div></div>
+              <input id="set-maxfails" type="number" min="2" max="10" value="3" data-stepper />
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Shred real slot on secondary password</div></div>
+              <label class="switch"><input id="set-panic-wipe-vault" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="row">
+              <div class="row-text"><div class="row-title">Wipe browser traces on panic</div></div>
+              <label class="switch"><input id="set-panic-wipe-browser" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+          </div>
+          <div class="btn-row-full settings-actions">
+            <button id="btn-save-settings" class="btn btn-primary">Save</button>
+            <button id="btn-change-password" class="btn btn-ghost">Change password</button>
+          </div>
+
+          <div class="group-label">Appearance</div>
+          <div class="group">
+            <div class="row">
+              <div class="row-text"><div class="row-title">Theme</div></div>
+              <div class="theme-picker" id="theme-picker">
+                <button type="button" class="swatch" data-theme-set="gold" title="Gold"><i></i></button>
+                <button type="button" class="swatch" data-theme-set="sapphire" title="Sapphire"><i></i></button>
+                <button type="button" class="swatch" data-theme-set="titanium" title="Titanium"><i></i></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="group-label">Storage &amp; backup</div>
+          <div class="group">
+            <div class="row row-stack">
+              <div class="row-desc">Location</div>
+              <div id="settings-storage-info" class="mono-val">-</div>
+            </div>
+          </div>
+          <button id="btn-import-external" class="btn btn-primary btn-block settings-actions">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+            Import from another app
+          </button>
+          <div class="btn-row-full settings-actions">
+            <button id="btn-export-vault" class="btn btn-ghost">Export .vault</button>
+            <button id="btn-import-vault" class="btn btn-ghost">Load .vault</button>
+          </div>
+
+          <div class="group-label danger">Danger zone</div>
+          <button id="btn-reset-all" class="btn btn-danger btn-block">Reset vault</button>
+          <div class="pane-spacer"></div>
+        </div>
+
+      </main>
+
+      <!-- Bottom navigation -->
+      <nav class="tabs" style="--n:7">
+        <button class="tab active" data-tab="passwords" title="Passwords">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          <span>Vault</span><b class="tab-badge" id="badge-passwords"></b>
+        </button>
+        <button class="tab" data-tab="cookies" title="Sessions">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.5A9 9 0 1 1 11.5 3a4.5 4.5 0 0 0 5 5 4.5 4.5 0 0 0 4.5 4.5z"/><circle cx="9" cy="11" r=".6" fill="currentColor"/><circle cx="14" cy="15" r=".6" fill="currentColor"/><circle cx="8.5" cy="15.5" r=".6" fill="currentColor"/></svg>
+          <span>Sessions</span><b class="tab-badge" id="badge-cookies"></b>
+        </button>
+        <button class="tab" data-tab="history" title="History">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          <span>History</span><b class="tab-badge" id="badge-history"></b>
+        </button>
+        <button class="tab" data-tab="bookmarks" title="Bookmarks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-4.5L5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span>Links</span>
+        </button>
+        <button class="tab" data-tab="notes" title="Notes">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+          <span>Notes</span>
+        </button>
+        <button class="tab" data-tab="generator" title="Password generator">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="9" cy="9" r=".9" fill="currentColor"/><circle cx="15" cy="9" r=".9" fill="currentColor"/><circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="9" cy="15" r=".9" fill="currentColor"/><circle cx="15" cy="15" r=".9" fill="currentColor"/></svg>
+          <span>Gen</span>
+        </button>
+        <button class="tab" data-tab="settings" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle class="knob" cx="9" cy="7" r="2.2"/><circle class="knob" cx="15" cy="17" r="2.2"/></svg>
+          <span>Settings</span>
+        </button>
+        <span class="tab-indicator"></span>
+      </nav>
+    </section>
+
+    <!-- ============ BOTTOM SHEET ============ -->
+    <div id="modal-overlay" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="sheet-grabber"></div>
+        <div class="modal-header">
+          <h2 id="modal-title">New entry</h2>
+          <button id="modal-close" class="icon-btn" title="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <form id="modal-form" class="form-stack"></form>
+      </div>
+    </div>
+
+    <input id="file-import-input" type="file" accept=".vault,.bin" class="hidden" />
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

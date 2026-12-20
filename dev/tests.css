@@ -1,0 +1,6 @@
+body { background: #0d1117; color: #c9d1d9; font: 13px/1.6 ui-monospace, Menlo, monospace; padding: 20px; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+h2 { font-size: 14px; margin: 16px 0 6px; color: #8b949e; }
+.pass { color: #8b949e; }
+.fail { color: #f85149; }
+.timing { color: #d2a8ff; }

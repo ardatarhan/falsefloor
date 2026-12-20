@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to Falsefloor are documented in this file.
+
+## [1.9.0] - 2026-12-19
+
+### Added
+- **OS Sleep & Screen-Lock Automatic Locking (`autolock.js`):** Automatically locks the vault when the OS screen locks (`idle` API) or upon waking from OS sleep/lid-close via 3-minute wake-gap detection, enabled by default.
+- **30-Minute Browser-Inactivity Auto-Lock:** Defaults to locking after 30 minutes of browser inactivity (migrating older defaults while preserving custom timeouts), tracking real browser activity and active focused usage without false resets from passive background tab refreshes.
+- **Mutex-Protected Atomic Save & Full Browser Trace Wipe on Lock:** Serializes lock execution so the latest cookies and history are captured and atomically encrypted to disk before wiping browser traces (`cookies`, `history`, `downloads`, `formData`, `cache`) — never wiping browser data unless the encrypted vault save succeeds.
+- Added **Lock on sleep & screen lock** toggle and **Inactivity auto-lock** selector (`Until browser closes`, `5`, `15`, `30`, or `60` minutes) in Settings → Security.
+
+## [1.7.0] - 2026-12-19
+
+### Added
+- **Automatic 2FA Prompt Detection & Floating Code Card (`totp-autofill-overlay.js`):** When unlocked on a site matching a saved TOTP account, automatically detects single-input (e.g., Discord, GitHub) and 6/8-box split OTP forms and displays a top-right closed Shadow DOM card with live countdown, account switcher, one-click Fill, and Copy.
+- **Origin-scoped TOTP verification:** Tab requests are strictly validated against browser-supplied `sender.tab.url` (`totpMatchesHost`) and raw 2FA secrets never leave the background script. Zero persistent `content_scripts` in manifests.
+- **Live WebAuthn Passkey Interception (`webauthn.js`, `passkey-page-hook.js`, `passkey-bridge.js`):** Intercepts website `navigator.credentials.create` and `.get` passkey flows when unlocked, displays a top-right closed Shadow DOM approval card (**Save in Falsefloor** / **Sign in** or **Use browser** fallback), builds spec-compliant ES256 CBOR `attestationObject` & ASN.1 DER assertions inside `background.js` with strict `rpId` anti-phishing checks, and keeps private keys strictly out of the webpage.
+- **Auto-Fill & Save/Update Login Prompts (`login-autofill-overlay.js`):** Detects login forms on matching sites (with closed Shadow DOM **Fill login** card — passwords never sent to page until clicked) and automatically offers **Save password?** / **Update password?** cards on traditional or SPA logins (e.g. Discord) with RAM-only staged credentials.
+- Added **Auto-detect 2FA prompts**, **Intercept website passkeys**, and **Auto-fill & save logins** toggles in Settings → Security.
+
+## [1.6.0] - 2026-12-19
+
+### Added
+- **macOS Apple Silicon Secure Enclave Device Binding:** Optional hardware binding that locks both Slot A and Slot B of `vault.bin` to the Mac's Secure Enclave chip using P-256 ECDH + HKDF-SHA256 + `HMAC-SHA256` before Argon2id, requiring Touch ID or macOS login password (`.userPresence`) on every unlock.
+- **Single-prompt combined unlock (`bio-se-unlock`):** When both Touch ID quick-unlock and Secure Enclave device binding are enabled, one hardware prompt unlocks both the Keychain secret and Secure Enclave device key.
+- **Transactional two-phase binding (`se_prepare` / `write_commit` / `se_abort`):** Atomic commit and automatic rollback so vault re-encryption can never leave `.device_key` and `vault.bin` out of sync.
+- **Open-source release preparation:** Renamed to **Falsefloor**, full English UI, generalized Firefox add-on ID (`falsefloor@local.offline`) with `FALSEFLOOR_FIREFOX_ID` override, synthetic test fixtures, `SECURITY.md`, `CONTRIBUTING.md`, `LICENSE`, `.gitignore`, and GitHub Actions CI.
+
+## [1.5.0] - 2026-12-19
+
+### Added
+- **Argon2id KDF:** Upgraded slot key derivation to memory-hard Argon2id (`t=3, m=64 MiB, p=1`) via vendored `hash-wasm@4.13.0` WebAssembly, with transparent in-place migration from legacy PBKDF2-SHA512 vaults, in-RAM session key caching, and `KdfUnavailableError` safety guard.
+
+## [1.4.0] - 2026-12-19
+
+### Added
+- **Offline Password Manager Importer:** Dedicated import window supporting Bitwarden (JSON/CSV), 1Password, Proton Pass, LastPass, KeePassXC, Dashlane, Chrome/Edge/Brave, and Firefox exports with preview, deduplication, and atomic rollback on write failure.
+
+## [1.3.0] - 2026-12-19
+
+### Changed
+- **UI Redesign:** Flat enterprise interface with custom select, stepper, sliding segmented control, bottom sheets, overflow menus, contextual empty states, 3 switchable themes (Gold / Sapphire / Titanium), 4× SSAA icons, and offline brand + local tab favicon rendering.
+- Added in-app master and secondary password change modal.
+
+## [1.2.0] - 2026-12-18
+
+### Added
+- **2FA TOTP & On-Screen QR Scanner:** RFC 6238 live TOTP codes with an on-demand draggable square screen-QR overlay (`screen-qr-overlay.js` in closed Shadow DOM) backed by `BarcodeDetector` and macOS Apple Vision (`VNDetectBarcodesRequest`).
+- **Secure Notes** tab and **OS-level Smart Browser-Exit Watchdog** (`nullvault_watchdog.py`) for macOS, Windows, and Linux.
+
+## [1.1.0] - 2026-12-18
+
+### Added
+- **ES256 Passkeys**, on-demand form autofill, real-time **Cookie & History Vault** synchronization (including Firefox Total Cookie Protection `partitionKey` and container stores), 2 MB chunked Native Messaging protocol, and macOS Touch ID quick-unlock.
+
+## [1.0.0] - 2026-12-18
+
+### Added
+- Initial zero-network dual-slot VeraCrypt-style encrypted browser vault extension and cross-platform Native Messaging Host.
