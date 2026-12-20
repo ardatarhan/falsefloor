@@ -2,6 +2,12 @@
 
 All notable changes to Falsefloor are documented in this file.
 
+## [1.10.0] - 2026-12-20
+
+### Added
+- **Ghost Tab (Zero-Trace Burner Mode) (`ghost.js`):** Toggle any tab into Ghost Mode (or open a new Ghost Tab from the topbar/menu) with a violet `GH` per-tab badge. Cookies, browsing history, favicons, and login-save prompts from Ghost Tabs are never written to `vault.bin` and are immediately erased when the tab closes (or on **Burn & Close** / vault lock), including partitioned cookies and origin-scoped storage (`localStorage`, `indexedDB`, `cache`, `serviceWorkers`). Multi-tab overlap protection ensures closing one Ghost Tab spares hosts still open in another Ghost Tab.
+- **Bespoke Falsefloor Isometric SVG Logo & Expanded Offline Brand Icons:** Replaced the legacy logo with a custom dual-floor isometric `logo.svg` (and regenerated `icon16/48/128.png` + inline emblems across all popups and overlays), and expanded `brand-icons.js` with 22 upgraded/new offline vector brand icons (GitLab, Claude, Stripe, Slack, Vercel, Figma, Notion, Linear, Tailscale, Docker, Signal, Nextcloud, Tuta, Fastmail, Coinbase, Epic Games, Netflix, Amazon/AWS, PayPal, LinkedIn, Mullvad, Dashlane).
+
 ## [1.9.0] - 2026-12-19
 
 ### Added

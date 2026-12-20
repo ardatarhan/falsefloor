@@ -72,7 +72,7 @@ def test_build_and_security_manifests():
         assert "content_scripts" not in m, "Must have ZERO content_scripts"
         csp = m["content_security_policy"]["extension_pages"]
         assert "connect-src 'none'" in csp, "CSP must block all network connections"
-        for req_file in ("src/autolock.js", "src/totp.js", "src/totp-autofill-overlay.js", "src/login-autofill-overlay.js", "src/webauthn.js", "src/passkey-page-hook.js", "src/passkey-bridge.js", "src/brand-icons.js", "src/widgets.js", "src/importers.js", "src/vendor/hash-wasm-argon2.umd.min.js", "src/vendor/hash-wasm.LICENSE", "src/import.html", "src/import.js", "src/import.css", "src/theme-boot.js", "src/scanner.html", "src/scanner.js", "src/scanner.css", "src/screen-qr-overlay.js"):
+        for req_file in ("src/autolock.js", "src/ghost.js", "src/totp.js", "src/totp-autofill-overlay.js", "src/login-autofill-overlay.js", "src/webauthn.js", "src/passkey-page-hook.js", "src/passkey-bridge.js", "src/brand-icons.js", "src/widgets.js", "src/importers.js", "src/vendor/hash-wasm-argon2.umd.min.js", "src/vendor/hash-wasm.LICENSE", "src/import.html", "src/import.js", "src/import.css", "src/theme-boot.js", "src/scanner.html", "src/scanner.js", "src/scanner.css", "src/screen-qr-overlay.js"):
             assert os.path.exists(os.path.join(ROOT, "dist", target, req_file)), f"Missing {req_file}"
     print("[PASS] Build & zero-network manifest security checks")
 

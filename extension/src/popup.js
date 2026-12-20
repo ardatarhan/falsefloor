@@ -1123,6 +1123,7 @@ function openManualTotpModal() {
 function renderAll() {
   updateStatsStrip();
   updateCookiePermBanner();
+  refreshGhostStatus();
   renderPasswords();
   renderTotpList();
   renderPasskeys();
@@ -1999,6 +2000,77 @@ async function openImportWindow() {
   }
   window.close();
 }
+
+async function refreshGhostStatus() {
+  const btn = $('btn-ghost-toggle');
+  const banner = $('ghost-banner');
+  const text = $('ghost-banner-text');
+  const burnBtn = $('btn-ghost-burn');
+  if (!btn || !banner) return;
+  try {
+    const res = await sendMsg({ type: 'GET_GHOST_STATUS' });
+    if (!res || !res.ok) return;
+    const isGhost = Boolean(res.activeTabIsGhost);
+    const count = Number(res.activeGhostCount) || 0;
+    btn.classList.toggle('active', isGhost);
+    btn.title = isGhost
+      ? 'Ghost Tab active (click to burn traces)'
+      : 'Enable Ghost Tab (Zero-Trace Burner Mode)';
+    if (isGhost) {
+      banner.classList.remove('hidden');
+      text.textContent =
+        count > 1
+          ? `Ghost Tab active (${count} open) · zero trace on close`
+          : 'Ghost Tab active · zero trace on close';
+      burnBtn.textContent = 'Burn & Close';
+      burnBtn.dataset.mode = 'active';
+    } else if (count > 0) {
+      banner.classList.remove('hidden');
+      text.textContent =
+        count === 1 ? '1 Ghost Tab open in background' : `${count} Ghost Tabs open in background`;
+      burnBtn.textContent = 'Burn All';
+      burnBtn.dataset.mode = 'all';
+    } else {
+      banner.classList.add('hidden');
+    }
+  } catch {
+    banner.classList.add('hidden');
+  }
+}
+
+$('btn-ghost-toggle').addEventListener('click', async () => {
+  const res = await sendMsg({ type: 'TOGGLE_GHOST_TAB', closeTab: false });
+  if (!res || !res.ok) {
+    showToast(res?.error || 'Ghost Tab error');
+    return;
+  }
+  await refreshGhostStatus();
+  showToast(res.activeTabIsGhost ? 'Ghost Tab enabled · zero trace' : 'Ghost Tab traces burned');
+});
+
+$('btn-menu-new-ghost').addEventListener('click', async () => {
+  $('more-menu').classList.add('hidden');
+  const res = await sendMsg({ type: 'OPEN_GHOST_TAB' });
+  if (!res || !res.ok) {
+    showToast(res?.error || 'Could not open Ghost Tab');
+    return;
+  }
+  window.close();
+});
+
+$('btn-ghost-burn').addEventListener('click', async () => {
+  const mode = $('btn-ghost-burn').dataset.mode || 'active';
+  const res =
+    mode === 'all'
+      ? await sendMsg({ type: 'BURN_ALL_GHOST_TABS', closeTabs: true })
+      : await sendMsg({ type: 'BURN_GHOST_TAB', closeTab: true });
+  if (!res || !res.ok) {
+    showToast(res?.error || 'Burn failed');
+    return;
+  }
+  await refreshGhostStatus();
+  showToast('Ghost Tab burned');
+});
 
 $('btn-import-external').addEventListener('click', openImportWindow);
 $('btn-menu-import').addEventListener('click', openImportWindow);

@@ -52,6 +52,15 @@ import {
   evaluateAutoLock,
   migrateAutoLockSettings,
 } from './autolock.js';
+import {
+  collectBurnTargetsForTab,
+  ensureGhostTabEntry,
+  hostsShareSite,
+  isGhostTab,
+  isHostMatchedByGhost,
+  isUrlMatchedByGhost,
+  recordGhostTabVisit,
+} from './ghost.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
 const SYNC_ALARM = 'nullvault_live_sync';
@@ -70,6 +79,7 @@ let session = {
   browserPid: 0,
   lastActivityAt: 0,
   lastHeartbeatAt: 0,
+  ghostTabs: {},
 };
 
 function getSessionDeviceSecretBytes() {
@@ -125,6 +135,10 @@ const USER_ACTIVITY_MESSAGES = new Set([
   'DISABLE_DEVICE_BIND',
   'BIO_ENROLL',
   'BIO_CLEAR',
+  'TOGGLE_GHOST_TAB',
+  'OPEN_GHOST_TAB',
+  'BURN_GHOST_TAB',
+  'BURN_ALL_GHOST_TABS',
 ]);
 
 async function saveSessionToRam() {
@@ -158,6 +172,9 @@ async function ensureSessionHydrated() {
       session = saved;
       session.lastActivityAt = saved.lastActivityAt || Date.now();
       session.lastHeartbeatAt = saved.lastHeartbeatAt || Date.now();
+      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
+        session.ghostTabs = {};
+      }
       updateBadge();
       await checkAutoLockAndSleep({ checkActiveBump: false });
     }
@@ -185,11 +202,126 @@ async function clearSession() {
     browserPid: 0,
     lastActivityAt: 0,
     lastHeartbeatAt: 0,
+    ghostTabs: {},
   };
   await saveSessionToRam();
   api.alarms.clear(AUTOLOCK_ALARM).catch(() => {});
   api.alarms.clear(SYNC_ALARM).catch(() => {});
   updateBadge();
+}
+
+function updateGhostBadgeForTab(tabId, active) {
+  if (!tabId || !api.action || typeof api.action.setBadgeText !== 'function') return;
+  try {
+    if (active) {
+      api.action.setBadgeText({ text: 'GH', tabId });
+      api.action.setBadgeBackgroundColor({ color: '#8b6eff', tabId });
+    } else {
+      api.action.setBadgeText({ text: '', tabId });
+    }
+  } catch {
+    // Ignore badge errors if tab already closed
+  }
+}
+
+async function burnGhostTab(tabId, { closeTab = false } = {}) {
+  if (!session.ghostTabs || !isGhostTab(session.ghostTabs, tabId)) {
+    return { burned: false, cookiesRemoved: 0, urlsRemoved: 0 };
+  }
+  const targets = collectBurnTargetsForTab(session.ghostTabs, tabId);
+  delete session.ghostTabs[String(tabId)];
+  updateGhostBadgeForTab(tabId, false);
+  await saveSessionToRam();
+
+  let cookiesRemoved = 0;
+  let urlsRemoved = 0;
+
+  isSuppressingCookieEvents = true;
+  isRestoringHistory = true;
+  try {
+    // 1. Remove every cookie belonging to burned hosts (including partitioned cookies)
+    if (targets.hosts.length > 0 && api.cookies && typeof api.cookies.remove === 'function') {
+      const allCookies = await getAllBrowserCookies();
+      for (const c of allCookies) {
+        if (!c?.domain || !c?.name) continue;
+        if (!targets.hosts.some((h) => hostsShareSite(c.domain, h))) continue;
+        const details = {
+          url: buildCookieUrl(c.domain, c.path || '/', Boolean(c.secure)),
+          name: c.name,
+        };
+        if (c.storeId) details.storeId = c.storeId;
+        if (c.firstPartyDomain) details.firstPartyDomain = c.firstPartyDomain;
+        if (c.partitionKey) details.partitionKey = c.partitionKey;
+        try {
+          await api.cookies.remove(details);
+          cookiesRemoved++;
+        } catch {
+          // Retry minimal removal
+          try {
+            await api.cookies.remove({ url: details.url, name: details.name });
+            cookiesRemoved++;
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    }
+
+    // 2. Remove every visited URL from browser history
+    if (targets.urls.length > 0 && api.history && typeof api.history.deleteUrl === 'function') {
+      for (const u of targets.urls) {
+        try {
+          await api.history.deleteUrl({ url: u });
+          urlsRemoved++;
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    // 3. Clear origin-scoped storage (localStorage, indexedDB, cache, serviceWorkers)
+    if (targets.origins.length > 0 && api.browsingData && typeof api.browsingData.remove === 'function') {
+      try {
+        await api.browsingData.remove(
+          { origins: targets.origins },
+          { cookies: true, localStorage: true, indexedDB: true, cache: true, serviceWorkers: true }
+        );
+      } catch {
+        // Firefox fallback (some versions restrict origins on certain types)
+        try {
+          await api.browsingData.remove({ origins: targets.origins }, { localStorage: true });
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    if (closeTab && api.tabs && typeof api.tabs.remove === 'function') {
+      try {
+        await api.tabs.remove(Number(tabId));
+      } catch {
+        // Tab may already be closed
+      }
+    }
+  } finally {
+    isRestoringHistory = false;
+    setTimeout(() => {
+      isSuppressingCookieEvents = false;
+    }, 600);
+  }
+
+  return { burned: true, cookiesRemoved, urlsRemoved };
+}
+
+async function burnAllGhostTabs({ closeTabs = false } = {}) {
+  if (!session.ghostTabs || typeof session.ghostTabs !== 'object') return { burnedTabs: 0 };
+  const ids = Object.keys(session.ghostTabs).map((k) => Number(k));
+  let burnedTabs = 0;
+  for (const id of ids) {
+    const res = await burnGhostTab(id, { closeTab: closeTabs });
+    if (res.burned) burnedTabs++;
+  }
+  return { burnedTabs };
 }
 
 function updateBadge() {
@@ -471,6 +603,7 @@ async function captureCookiesIntoVault({ wipeAfter = true, persist = true } = {}
   let changed = pruned > 0;
   for (const c of browserCookies) {
     if (!c.domain || !c.name) continue;
+    if (isHostMatchedByGhost(c.domain, session.ghostTabs)) continue;
     if (!c.session && typeof c.expirationDate === 'number' && c.expirationDate < nowSec) {
       continue;
     }
@@ -706,6 +839,9 @@ async function captureHistoryIntoVault({ wipeAfter = true, persist = true } = {}
     ) {
       continue;
     }
+    if (isUrlMatchedByGhost(it.url, session.ghostTabs)) {
+      continue;
+    }
     const existing = byUrl.get(it.url);
     if (!existing) added++;
     byUrl.set(it.url, {
@@ -824,6 +960,9 @@ async function lockVaultSafely() {
     }
 
     if (session.unlocked && session.slot === 'real') {
+      // Burn any active Ghost Tabs BEFORE capturing browser cookies/history into vault.bin
+      await burnAllGhostTabs({ closeTabs: false }).catch(() => {});
+
       const syncCookies = session.data?.settings?.cookieVaultEnabled !== false;
       const syncHistory = session.data?.settings?.historyVaultEnabled !== false;
 
@@ -964,6 +1103,16 @@ if (api.history && api.history.onVisited) {
       return;
     }
 
+    if (isUrlMatchedByGhost(url, session.ghostTabs)) {
+      // Zero-trace Ghost Tab: erase immediately from browser history and NEVER record in vault
+      try {
+        await api.history.deleteUrl({ url });
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
     if (liveShield) {
       try {
         await api.history.deleteUrl({ url });
@@ -1000,6 +1149,7 @@ if (api.history && api.history.onTitleChanged) {
     await ensureSessionHydrated();
     if (!session.unlocked || session.slot !== 'real') return;
     if (!changed?.url || !changed?.title) return;
+    if (isUrlMatchedByGhost(changed.url, session.ghostTabs)) return;
     const hit = (session.data.history || []).find((h) => h.url === changed.url);
     if (hit && hit.title !== changed.title) {
       hit.title = changed.title;
@@ -1020,6 +1170,7 @@ if (api.cookies && api.cookies.onChanged) {
     const c = changeInfo?.cookie;
     if (!c || !c.domain || !c.name) return;
     if (isPrivateStoreId(c.storeId)) return;
+    if (isHostMatchedByGhost(c.domain, session.ghostTabs)) return;
 
     if (!Array.isArray(session.data.cookies)) {
       session.data.cookies = [];
@@ -1090,6 +1241,7 @@ if (api.runtime && api.runtime.onStartup) {
 
 function storeFaviconForTab(tab) {
   if (!session.unlocked || session.slot !== 'real' || !session.data) return false;
+  if (isGhostTab(session.ghostTabs, tab?.id)) return false;
   if (!tab?.url || !/^https?:\/\//i.test(tab.url)) return false;
   const fav = tab.favIconUrl;
   // Strictly offline: ONLY store browser-provided local data:image/* URIs (never fetch over network!)
@@ -1274,9 +1426,19 @@ async function injectTotpWatcherInActiveTab() {
 
 // --- Real-Time Local Favicon Capture, 2FA Watcher, Passkey & Login Prompts (Zero Network) ---
 if (api.tabs && api.tabs.onUpdated) {
-  api.tabs.onUpdated.addListener(async (_tabId, changeInfo, tab) => {
+  api.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     if (!changeInfo?.favIconUrl && !changeInfo?.url && changeInfo?.status !== 'complete' && changeInfo?.status !== 'loading') return;
     await ensureSessionHydrated();
+    if (session.unlocked && isGhostTab(session.ghostTabs, tabId)) {
+      const nextUrl = changeInfo?.url || tab?.url || '';
+      if (nextUrl && recordGhostTabVisit(session.ghostTabs, tabId, nextUrl)) {
+        await saveSessionToRam();
+        if (api.history && typeof api.history.deleteUrl === 'function') {
+          api.history.deleteUrl({ url: nextUrl }).catch(() => {});
+        }
+      }
+      updateGhostBadgeForTab(tabId, true);
+    }
     if (changeInfo?.favIconUrl || changeInfo?.status === 'complete') {
       if (storeFaviconForTab(tab)) {
         await saveSessionToRam();
@@ -1321,6 +1483,9 @@ if (api.tabs && api.tabs.onRemoved) {
   api.tabs.onRemoved.addListener(async (tabId) => {
     pendingLoginByTab.delete(tabId);
     await ensureSessionHydrated();
+    if (session.unlocked && isGhostTab(session.ghostTabs, tabId)) {
+      await burnGhostTab(tabId, { closeTab: false }).catch(() => {});
+    }
     if (session.unlocked) await noteUserBrowserActivity();
   });
 }
@@ -1566,6 +1731,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
       browserPid: 0,
       lastActivityAt: now,
       lastHeartbeatAt: now,
+      ghostTabs: {},
     };
     await saveSessionToRam();
     if (upgraded || needsKdfUpgrade) {
@@ -1614,6 +1780,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
       browserPid: 0,
       lastActivityAt: now,
       lastHeartbeatAt: now,
+      ghostTabs: {},
     };
     await saveSessionToRam();
     if (needsKdfUpgrade) {
@@ -1654,6 +1821,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
       browserPid: 0,
       lastActivityAt: now,
       lastHeartbeatAt: now,
+      ghostTabs: {},
     };
     await saveSessionToRam();
     scheduleAutoLock();
@@ -1758,6 +1926,7 @@ async function handleMessage(msg, sender = null) {
         browserPid: 0,
         lastActivityAt: now,
         lastHeartbeatAt: now,
+      ghostTabs: {},
       };
       await saveSessionToRam();
       // Automatically snapshot current browser cookies & history into the new encrypted vault
@@ -2231,6 +2400,9 @@ async function handleMessage(msg, sender = null) {
         return { ok: true, pending: null };
       }
       const tabId = sender?.tab?.id;
+      if (isGhostTab(session.ghostTabs, tabId)) {
+        return { ok: true, pending: null };
+      }
       const rawUrl = sender?.tab?.url || '';
       const host = extractTabHost(rawUrl);
       const password = String(msg.password || '');
@@ -2763,6 +2935,98 @@ async function handleMessage(msg, sender = null) {
       const res = await wipeBrowserTraces();
       scheduleAutoLock();
       return { ok: true, ...res };
+    }
+
+    case 'GET_GHOST_STATUS': {
+      if (!session.unlocked) {
+        return { ok: true, activeTabIsGhost: false, activeGhostCount: 0, activeTabId: null };
+      }
+      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
+        session.ghostTabs = {};
+      }
+      let activeTabId = null;
+      try {
+        const tabs = await api.tabs.query({ active: true, currentWindow: true });
+        activeTabId = tabs?.[0]?.id ?? null;
+      } catch {
+        // Ignore
+      }
+      return {
+        ok: true,
+        activeTabId,
+        activeTabIsGhost: activeTabId !== null && isGhostTab(session.ghostTabs, activeTabId),
+        activeGhostCount: Object.keys(session.ghostTabs).length,
+      };
+    }
+
+    case 'TOGGLE_GHOST_TAB': {
+      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
+      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
+        session.ghostTabs = {};
+      }
+      const tabs = await api.tabs.query({ active: true, currentWindow: true });
+      const tab = tabs?.[0];
+      if (!tab?.id) return { ok: false, error: 'No active tab found.' };
+
+      if (isGhostTab(session.ghostTabs, tab.id)) {
+        const burnRes = await burnGhostTab(tab.id, { closeTab: Boolean(msg.closeTab) });
+        return {
+          ok: true,
+          activeTabIsGhost: false,
+          activeGhostCount: Object.keys(session.ghostTabs).length,
+          ...burnRes,
+        };
+      }
+
+      ensureGhostTabEntry(session.ghostTabs, tab.id, tab.url || '');
+      updateGhostBadgeForTab(tab.id, true);
+      await saveSessionToRam();
+      return {
+        ok: true,
+        activeTabIsGhost: true,
+        activeGhostCount: Object.keys(session.ghostTabs).length,
+      };
+    }
+
+    case 'OPEN_GHOST_TAB': {
+      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
+      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
+        session.ghostTabs = {};
+      }
+      const created = await api.tabs.create({ url: msg.url || undefined, active: true });
+      if (!created?.id) return { ok: false, error: 'Could not open Ghost Tab.' };
+      ensureGhostTabEntry(session.ghostTabs, created.id, created.url || '');
+      updateGhostBadgeForTab(created.id, true);
+      await saveSessionToRam();
+      return {
+        ok: true,
+        tabId: created.id,
+        activeTabIsGhost: true,
+        activeGhostCount: Object.keys(session.ghostTabs).length,
+      };
+    }
+
+    case 'BURN_GHOST_TAB': {
+      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
+      let targetTabId = msg.tabId;
+      if (!targetTabId) {
+        const tabs = await api.tabs.query({ active: true, currentWindow: true });
+        targetTabId = tabs?.[0]?.id;
+      }
+      if (!targetTabId) return { ok: false, error: 'No Ghost Tab selected.' };
+      const burnRes = await burnGhostTab(targetTabId, { closeTab: msg.closeTab !== false });
+      return {
+        ok: true,
+        activeTabIsGhost: false,
+        activeGhostCount: Object.keys(session.ghostTabs || {}).length,
+        ...burnRes,
+      };
+    }
+
+    case 'BURN_ALL_GHOST_TABS': {
+      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
+      const res = await burnAllGhostTabs({ closeTabs: msg.closeTabs !== false });
+      return { ok: true, activeTabIsGhost: false, activeGhostCount: 0, ...res };
     }
 
     case 'EXPORT_VAULT': {

@@ -145,6 +145,13 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
+        <button id="btn-ghost-toggle" class="icon-btn ghost-btn" title="Ghost Tab (Zero-Trace Burner Mode)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 19.5V11a7 7 0 0 1 14 0v8.5l-2.3-1.8-2.3 1.8L12 17.7l-2.4 1.8-2.3-1.8L5 19.5z"/>
+            <circle cx="9.5" cy="11" r="1" fill="currentColor" stroke="none"/>
+            <circle cx="14.5" cy="11" r="1" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
         <button id="btn-more" class="icon-btn" title="More actions" aria-haspopup="menu">
           <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
         </button>
@@ -157,6 +164,10 @@
 
       <!-- Overflow menu (custom popover) -->
       <div id="more-menu" class="popover hidden" role="menu">
+        <button id="btn-menu-new-ghost" class="menu-item" role="menuitem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5V11a7 7 0 0 1 14 0v8.5l-2.3-1.8-2.3 1.8L12 17.7l-2.4 1.8-2.3-1.8L5 19.5z"/><circle cx="9.5" cy="11" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="11" r="1" fill="currentColor" stroke="none"/></svg>
+          New Ghost Tab
+        </button>
         <button id="btn-menu-import" class="menu-item" role="menuitem">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
           Import from another app
@@ -169,6 +180,14 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
           Settings
         </button>
+      </div>
+
+      <div id="ghost-banner" class="ghost-banner hidden">
+        <div class="ghost-banner-info">
+          <span class="ghost-dot"></span>
+          <span id="ghost-banner-text">Ghost Tab active · zero trace on close</span>
+        </div>
+        <button type="button" id="btn-ghost-burn" class="btn btn-sm ghost-burn-btn">Burn</button>
       </div>
 
       <main class="tab-content">

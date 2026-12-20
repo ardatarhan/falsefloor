@@ -13,7 +13,7 @@ trap 'kill $SERVER 2>/dev/null; kill $CPID 2>/dev/null' EXIT
 sleep 1
 
 FAIL=0
-for name in import kdf totp webauthn login autolock; do
+for name in import kdf totp webauthn login autolock ghost; do
   PROFILE="$(mktemp -d /tmp/ks-chrome.XXXXXX)"
   "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$PROFILE" \
     --remote-debugging-port=0 "http://127.0.0.1:8765/dev/${name}-tests.html" >/dev/null 2>&1 &
