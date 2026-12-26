@@ -162,3 +162,22 @@ export function collectBurnTargetsForTab(ghostTabs, tabId) {
 
   return { urls, hosts, origins };
 }
+
+// Removes from burn targets any host/origin the user still has open in a REGULAR
+// (non-ghost) tab, so burning a ghost tab never logs the user out of their normal
+// session on the same site. URLs are kept: deleting specific ghost-visited URLs
+// from history is safe either way.
+export function spareActiveRegularHosts(targets, regularHosts) {
+  if (!targets || !Array.isArray(regularHosts) || regularHosts.length === 0) {
+    return targets;
+  }
+  const spared = (h) => regularHosts.some((rh) => hostsShareSite(h, rh));
+  return {
+    urls: targets.urls || [],
+    hosts: (targets.hosts || []).filter((h) => !spared(h)),
+    origins: (targets.origins || []).filter((orig) => {
+      const oh = normalizeHost(orig);
+      return !oh || !spared(oh);
+    }),
+  };
+}

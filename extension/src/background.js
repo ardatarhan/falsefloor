@@ -30,6 +30,7 @@ import {
   getStorageStatus,
   loadContainer,
   loadMeta,
+  StorageConflictError,
   prepareDeviceBind,
   saveContainer,
   saveMeta,
@@ -60,6 +61,7 @@ import {
   isHostMatchedByGhost,
   isUrlMatchedByGhost,
   recordGhostTabVisit,
+  spareActiveRegularHosts,
 } from './ghost.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
@@ -228,10 +230,31 @@ async function burnGhostTab(tabId, { closeTab = false } = {}) {
   if (!session.ghostTabs || !isGhostTab(session.ghostTabs, tabId)) {
     return { burned: false, cookiesRemoved: 0, urlsRemoved: 0 };
   }
-  const targets = collectBurnTargetsForTab(session.ghostTabs, tabId);
+  let targets = collectBurnTargetsForTab(session.ghostTabs, tabId);
   delete session.ghostTabs[String(tabId)];
   updateGhostBadgeForTab(tabId, false);
   await saveSessionToRam();
+
+  // Spare any host the user still has open in a REGULAR (non-ghost) tab:
+  // burning a ghost tab must never log the user out of their normal session.
+  try {
+    if (api.tabs && typeof api.tabs.query === 'function') {
+      const allTabs = await api.tabs.query({});
+      const regularHosts = [];
+      for (const t of allTabs || []) {
+        if (!t?.url || !/^https?:\/\//i.test(t.url)) continue;
+        if (isGhostTab(session.ghostTabs, t.id)) continue;
+        try {
+          regularHosts.push(new URL(t.url).hostname.toLowerCase());
+        } catch {
+          // Ignore unparsable URLs
+        }
+      }
+      targets = spareActiveRegularHosts(targets, regularHosts);
+    }
+  } catch {
+    // Tab query unavailable: keep original targets
+  }
 
   let cookiesRemoved = 0;
   let urlsRemoved = 0;
@@ -1056,7 +1079,20 @@ function persistCurrentSession({ shredPrevious = false } = {}) {
     const updated = await updateContainerSlot(bytes, session.slot, session.password, session.data, {
       deviceSecret,
     });
-    await saveContainer(updated, { shredPrevious, requireNative: Boolean(deviceSecret) });
+    try {
+      await saveContainer(updated, { shredPrevious, requireNative: Boolean(deviceSecret) });
+    } catch (err) {
+      if (!(err instanceof StorageConflictError)) throw err;
+      // Another browser committed first: re-read the fresh container, re-encrypt our
+      // slot on top of it, and retry exactly once. Our in-RAM session data wins for
+      // our own slot; the other slot's fresh bytes are preserved.
+      const fresh = await loadContainer();
+      if (!fresh.bytes) throw err;
+      const merged = await updateContainerSlot(fresh.bytes, session.slot, session.password, session.data, {
+        deviceSecret,
+      });
+      await saveContainer(merged, { shredPrevious, requireNative: Boolean(deviceSecret) });
+    }
 
     if (session.slot === 'real' && session.data.settings) {
       await saveMeta({
@@ -1217,25 +1253,13 @@ if (api.windows && api.windows.onRemoved) {
   });
 }
 
-// --- Safety Net: Wipe Leftover Browser History & Cookies on Browser Startup (Locked State) ---
+// --- Startup: never blanket-wipe. A leftover browser state after a crash means the
+// --- data was NOT captured into the vault; deleting it would destroy the only copy.
 if (api.runtime && api.runtime.onStartup) {
   api.runtime.onStartup.addListener(async () => {
     await ensureSessionHydrated();
-    if (session.unlocked) return;
-    try {
-      const status = await getStorageStatus();
-      const meta = await loadMeta();
-      if (status.exists && meta.autoWipeOnStartup !== false) {
-        if (api.browsingData && typeof api.browsingData.remove === 'function') {
-          await api.browsingData.remove({ since: 0 }, { history: true, cookies: true });
-        }
-        if (api.history && typeof api.history.deleteAll === 'function') {
-          await api.history.deleteAll();
-        }
-      }
-    } catch {
-      // Ignore startup wipe errors
-    }
+    // Data wiping happens only on a verified lock (after a successful encrypted save).
+    // On startup we only reset volatile session state; browser data is preserved.
   });
 }
 
@@ -2867,8 +2891,24 @@ async function handleMessage(msg, sender = null) {
 
     case 'SAVE_DATA': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      session.data = msg.data;
-      await persistCurrentSession();
+      if (!msg.data || typeof msg.data !== 'object') {
+        return { ok: false, error: 'Invalid vault data.' };
+      }
+      // Background owns live-captured sections. A popup snapshot may be stale for
+      // these; merging prevents an old popup copy from erasing cookies/history
+      // captured since the popup last refreshed.
+      const incomingData = { ...msg.data };
+      if (session.data) {
+        incomingData.cookies = session.data.cookies || [];
+        incomingData.history = session.data.history || [];
+        incomingData.favicons = session.data.favicons || {};
+      }
+      session.data = incomingData;
+      try {
+        await persistCurrentSession();
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Could not save vault.', data: session.data };
+      }
       if (session.slot === 'real') {
         armWatchdogForCurrentSession().catch(() => {});
       }
@@ -2916,18 +2956,39 @@ async function handleMessage(msg, sender = null) {
           existingUrls.add(bm.url);
           added++;
         }
-        if (msg.wipeAfter && bm.browserId) {
+      }
+
+      // Persist FIRST. Browser bookmarks are deleted only after the encrypted
+      // save succeeded — otherwise a failed save would destroy the only copy.
+      let persisted = false;
+      try {
+        persisted = (await persistCurrentSession()) === true;
+      } catch (err) {
+        return { ok: false, added: 0, error: err?.message || 'Could not save vault; bookmarks were NOT removed.' };
+      }
+
+      let removed = 0;
+      let removeFailed = 0;
+      if (msg.wipeAfter && persisted) {
+        for (const bm of found) {
+          if (!bm.browserId) continue;
           try {
             await api.bookmarks.remove(bm.browserId);
+            removed++;
           } catch {
-            // Skip protected root/system bookmarks
+            removeFailed++; // Protected root/system bookmarks
           }
         }
       }
 
-      await persistCurrentSession();
       scheduleAutoLock();
-      return { ok: true, added, data: session.data };
+      const warning =
+        msg.wipeAfter && !persisted
+          ? 'Vault save did not complete; browser bookmarks were left in place.'
+          : removeFailed > 0
+          ? `${removeFailed} bookmark(s) could not be removed from the browser.`
+          : null;
+      return { ok: true, added, removed, warning, data: session.data };
     }
 
     case 'WIPE_BROWSER_NOW': {
@@ -3043,6 +3104,11 @@ async function handleMessage(msg, sender = null) {
           ok: false,
           error: `Invalid .vault file (expected ${CONTAINER_SIZE} bytes, got ${bytes.length} bytes).`,
         };
+      }
+      // Replacing an existing vault is irreversible: require explicit confirmation.
+      const existing = await getStorageStatus();
+      if (existing.exists && msg.confirm !== true) {
+        return { ok: false, error: 'A vault already exists. Confirm replacement first.' };
       }
       await clearSession();
       await saveContainer(bytes);

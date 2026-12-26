@@ -12,9 +12,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$OutputEncoding = [System.Text.Encoding]::UTF8
 $HostName = "com.nullvault.host"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $HostPy = Join-Path $ScriptDir "nullvault_host.py"
+$BuildPy = Join-Path $ScriptDir "..\scripts\build.py"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "NullVault"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -33,14 +35,27 @@ if (-not $PythonCmd) {
     exit 1
 }
 
-# Create Windows .bat wrapper for stdio native messaging
+# Create Windows .bat wrapper for stdio native messaging; chcp 65001 keeps UTF-8 argv/stdio.
 $BatPath = Join-Path $InstallDir "nullvault_host.bat"
 if ($PythonCmd -like "*py.exe") {
-    $BatContent = "@echo off`r`n`"$PythonCmd`" -3 -u `"$HostPy`" %*`r`n"
+    $BatContent = "@echo off`r`nchcp 65001 >nul`r`n`"$PythonCmd`" -3 -u `"$HostPy`" %*`r`n"
 } else {
-    $BatContent = "@echo off`r`n`"$PythonCmd`" -u `"$HostPy`" %*`r`n"
+    $BatContent = "@echo off`r`nchcp 65001 >nul`r`n`"$PythonCmd`" -u `"$HostPy`" %*`r`n"
 }
-[System.IO.File]::WriteAllText($BatPath, $BatContent, [System.Text.Encoding]::ASCII)
+[System.IO.File]::WriteAllText($BatPath, $BatContent, (New-Object System.Text.UTF8Encoding $true))
+
+# Resolve Firefox addon id via build.py so signer and installer always agree.
+# Highest priority: explicit -FirefoxAddonId parameter. Lowest: built-in defaults.
+if ([string]::IsNullOrWhiteSpace($FirefoxAddonId) -and (Test-Path $BuildPy)) {
+    try {
+        $idOut = & $PythonCmd $BuildPy --print-id 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($idOut)) {
+            $FirefoxAddonId = ($idOut -split "`t")[0].Trim()
+        }
+    } catch {
+        # Silently ignore; fall through to defaults below.
+    }
+}
 
 if ([string]::IsNullOrWhiteSpace($ChromeExtensionId)) {
     Write-Host "============================================================" -ForegroundColor Cyan
@@ -54,7 +69,7 @@ if ([string]::IsNullOrWhiteSpace($ChromeExtensionId)) {
 # 1. Firefox Native Messaging Manifest + HKCU Registry
 $AllowedFirefox = @("falsefloor@local.offline", "keystone@local.offline", "nullvault@local.offline")
 if (-not [string]::IsNullOrWhiteSpace($FirefoxAddonId)) {
-    $AllowedFirefox = @($FirefoxAddonId) + $AllowedFirefox
+    $AllowedFirefox = @($FirefoxAddonId) + ($AllowedFirefox | Where-Object { $_ -ne $FirefoxAddonId })
 }
 $FirefoxManifestPath = Join-Path $InstallDir "$HostName.firefox.json"
 $FirefoxJson = @{

@@ -44,6 +44,11 @@ jobs:
           CI: "true"
         run: python3 tests/test_host_and_build.py
 
+      - name: Run transaction, scoped-watchdog & packaging unit tests
+        env:
+          CI: "true"
+        run: python3 -m unittest -v tests.test_host_transactions tests.test_host_watchdog_scoped tests.test_packaging
+
       - name: Verify no personal secrets or invalid CSP in built manifests
         shell: bash
         run: |
@@ -54,6 +59,7 @@ jobs:
                   m = json.load(f)
               csp = m["content_security_policy"]["extension_pages"]
               assert "connect-src 'none'" in csp, f"{target} missing connect-src 'none'"
+              assert m["version"] == "1.10.1", f"{target} manifest version must be 1.10.1, got {m['version']}"
               assert "content_scripts" not in m, f"{target} must not declare content_scripts"
           print("[OK] Built manifests passed security assertions")
           PY

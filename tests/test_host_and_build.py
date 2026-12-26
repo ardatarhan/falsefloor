@@ -4,6 +4,7 @@
 import base64
 import json
 import os
+import secrets
 import sqlite3
 import struct
 import subprocess
@@ -33,15 +34,31 @@ def send_native_msg(proc, obj):
     return json.loads(body.decode("utf-8"))
 
 
-def write_chunked(proc, data_bytes, shred_first=False, device_key_action=None):
+def write_chunked(proc, data_bytes, shred_first=False, device_key_action=None,
+                  transaction_id=None, expected_revision="__auto__"):
+    if transaction_id is None:
+        transaction_id = secrets.token_hex(16)
+    if expected_revision == "__auto__":
+        pr = send_native_msg(proc, {"cmd": "ping"})
+        expected_revision = pr.get("revision")
     for offset in range(0, len(data_bytes), CHUNK_SIZE):
         chunk = data_bytes[offset : offset + CHUNK_SIZE]
         res = send_native_msg(
             proc,
-            {"cmd": "write_chunk", "offset": offset, "data": base64.b64encode(chunk).decode("ascii")},
+            {
+                "cmd": "write_chunk",
+                "transactionId": transaction_id,
+                "offset": offset,
+                "data": base64.b64encode(chunk).decode("ascii"),
+            },
         )
         assert res["ok"] is True, res
-    commit = {"cmd": "write_commit", "shredFirst": shred_first}
+    commit = {
+        "cmd": "write_commit",
+        "transactionId": transaction_id,
+        "expectedRevision": expected_revision,
+        "shredFirst": shred_first,
+    }
     if device_key_action:
         commit["deviceKeyAction"] = device_key_action
     return send_native_msg(proc, commit)
@@ -91,10 +108,12 @@ def test_native_host_chunked_protocol_and_shredding():
             env=env,
         )
         try:
-            # 1. Ping
+            # 1. Ping (protocol v2 returns storageProtocol + revision)
             res = send_native_msg(proc, {"cmd": "ping"})
             assert res["ok"] is True
             assert res["exists"] is False
+            assert res["storageProtocol"] == 2
+            assert res["revision"] is None
             vault_path = res["vaultPath"]
             assert tmpdir in vault_path
 
@@ -112,9 +131,10 @@ def test_native_host_chunked_protocol_and_shredding():
             assert os.path.exists(vault_path)
             assert os.path.getsize(vault_path) == CONTAINER_SIZE
 
-            # 4. Ping now reports exists=True
+            # 4. Ping now reports exists=True + a lowercase hex revision
             p2 = send_native_msg(proc, {"cmd": "ping"})
             assert p2["exists"] is True
+            assert isinstance(p2["revision"], str) and len(p2["revision"]) == 64
 
             # 5. Read back in 256 KB chunks and verify exact byte equality
             assert read_chunked(proc) == payload1
@@ -164,18 +184,24 @@ def test_native_host_chunked_protocol_and_shredding():
             ):
                 assert se_st["available"] is True, se_st
 
-            # Commit with deviceKeyAction="commit" MUST fail when .device_key.staged is missing
+            # Commit with deviceKeyAction="commit" MUST fail when the per-txid
+            # staged device key file is missing.
             bad_dk = write_chunked(proc, os.urandom(CONTAINER_SIZE), device_key_action="commit")
             assert bad_dk["ok"] is False
 
-            # Stage a valid device key file, commit atomically with 2 MB container
+            # Stage a valid device key for a fresh transaction, commit atomically
+            # with the 2 MB container.
             vault_dir = os.path.dirname(vault_path)
             dk_path = os.path.join(vault_dir, ".device_key")
-            dk_staged = os.path.join(vault_dir, ".device_key.staged")
+            tx_id = secrets.token_hex(16)
+            dk_staged = os.path.join(vault_dir, f".device_key.tx-{tx_id}.staged")
             with open(dk_staged, "w", encoding="utf-8") as f:
                 json.dump({"v": 1, "seKeyB64": "AAAA", "peerPubB64": "BBBB"}, f)
-            ok_dk = write_chunked(proc, os.urandom(CONTAINER_SIZE), device_key_action="commit")
-            assert ok_dk["ok"] is True
+            ok_dk = write_chunked(
+                proc, os.urandom(CONTAINER_SIZE),
+                device_key_action="commit", transaction_id=tx_id,
+            )
+            assert ok_dk["ok"] is True, ok_dk
             assert os.path.exists(dk_path) and not os.path.exists(dk_staged)
             assert send_native_msg(proc, {"cmd": "se_status"})["enabled"] is True
 
@@ -240,8 +266,12 @@ def test_smart_browser_exit_watchdog():
         with open(os.path.join(vault_dir, "vault.bin"), "wb") as f:
             f.write(os.urandom(CONTAINER_SIZE))
 
+        # Launch a dummy "browser" process BEFORE writing the per-session token,
+        # so we know the exact PID that scopes the token file.
+        fake_browser = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         token = "test-watchdog-token"
-        with open(os.path.join(vault_dir, ".watchdog.token"), "w", encoding="utf-8") as f:
+        token_path = os.path.join(vault_dir, f".watchdog.{fake_browser.pid}.token")
+        with open(token_path, "w", encoding="utf-8") as f:
             f.write(token)
 
         # Create realistic fake Firefox profile with cookies, history, AND a bookmark
@@ -273,8 +303,6 @@ def test_smart_browser_exit_watchdog():
         conn.commit()
         conn.close()
 
-        # Launch a dummy "browser" process
-        fake_browser = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         watchdog = subprocess.Popen(
             [
                 sys.executable,
@@ -285,12 +313,14 @@ def test_smart_browser_exit_watchdog():
                 "firefox",
                 "--token",
                 token,
+                "--token-path",
+                token_path,
                 "--wipe-cookies",
                 "1",
                 "--wipe-history",
                 "1",
                 "--profile-root",
-                profiles_root,
+                prof_dir,
             ],
             env=env,
         )

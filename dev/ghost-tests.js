@@ -11,6 +11,7 @@ import {
   isUrlMatchedByGhost,
   normalizeHost,
   recordGhostTabVisit,
+  spareActiveRegularHosts,
 } from '/extension/src/ghost.js';
 
 const results = [];
@@ -48,6 +49,14 @@ check('Closing Ghost Tab 101 still burns its own visited URLs', targets101.urls.
 delete ghostTabs['101'];
 const targets102 = collectBurnTargetsForTab(ghostTabs, 102);
 check('Closing last Ghost Tab 102 burns both discord.com and reddit.com hosts & origins', targets102.hosts.includes('discord.com') && targets102.hosts.includes('reddit.com') && targets102.origins.includes('https://discord.com') && targets102.origins.includes('https://www.reddit.com'), JSON.stringify(targets102));
+
+// Regular-tab sparing: user has a normal (non-ghost) discord.com tab open.
+const sparedTargets = spareActiveRegularHosts(targets102, ['discord.com']);
+check('Regular discord.com tab spares discord cookies & origin on ghost burn', !sparedTargets.hosts.includes('discord.com') && !sparedTargets.origins.includes('https://discord.com'), JSON.stringify(sparedTargets));
+check('Regular discord.com tab does NOT spare unrelated reddit.com', sparedTargets.hosts.includes('reddit.com') && sparedTargets.origins.includes('https://www.reddit.com'), JSON.stringify(sparedTargets));
+check('Sparing keeps ghost URLs for history deletion', sparedTargets.urls.length === targets102.urls.length, JSON.stringify(sparedTargets.urls));
+check('Subdomain regular tab (ptb.discord.com) also spares discord.com', !spareActiveRegularHosts(targets102, ['ptb.discord.com']).hosts.includes('discord.com'));
+check('Empty regular-host list leaves targets unchanged', spareActiveRegularHosts(targets102, []) === targets102);
 
 const out = document.getElementById('out');
 const passed = results.filter((r) => r.ok).length;

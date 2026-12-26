@@ -392,6 +392,9 @@ async function refreshState() {
   }
 
   storageInfo = res.storage;
+  if (storageInfo?.warning) {
+    showToast(storageInfo.warning, 6000);
+  }
   bioInfo = res.biometrics || { available: false, enrolled: false, label: 'Touch ID' };
   deviceBindInfo = res.deviceBind || { available: false, enabled: false };
   liveStats = res.liveStats || { browserCookies: 0, browserHistory: 0 };
@@ -445,9 +448,16 @@ async function refreshState() {
 }
 
 async function persistVault() {
-  const res = await sendMsg({ type: 'SAVE_DATA', data: vaultData });
+  let res = null;
+  try {
+    res = await sendMsg({ type: 'SAVE_DATA', data: vaultData });
+  } catch (e) {
+    showToast(e?.message || 'Save failed');
+    return false;
+  }
   if (!res || !res.ok) {
     showToast(res?.error || 'Save failed');
+    if (res?.data) vaultData = res.data;
     return false;
   }
   vaultData = res.data;
@@ -533,7 +543,7 @@ function renderPasswords() {
               danger: true,
               onClick: async () => {
                 vaultData.passwords = vaultData.passwords.filter((p) => p.id !== item.id);
-                await persistVault();
+                if (!(await persistVault())) return;
                 renderPasswords();
                 showToast('Password deleted');
               },
@@ -598,7 +608,7 @@ function renderNotes() {
         'Delete',
         async () => {
           vaultData.notes = vaultData.notes.filter((n) => n.id !== item.id);
-          await persistVault();
+          if (!(await persistVault())) return;
           renderNotes();
           showToast('Note deleted');
         },
@@ -662,7 +672,7 @@ function renderBookmarks() {
         'Delete',
         async () => {
           vaultData.bookmarks = vaultData.bookmarks.filter((b) => b.id !== item.id);
-          await persistVault();
+          if (!(await persistVault())) return;
           renderBookmarks();
           showToast('Bookmark deleted');
         },
@@ -728,7 +738,7 @@ function renderHistory() {
         'Delete',
         async () => {
           vaultData.history = vaultData.history.filter((h) => h.id !== item.id);
-          await persistVault();
+          if (!(await persistVault())) return;
           renderHistory();
         },
         'danger-hover'
@@ -932,7 +942,7 @@ function renderPasskeys() {
         'Delete',
         async () => {
           vaultData.passkeys = (vaultData.passkeys || []).filter((pk) => pk.id !== item.id);
-          await persistVault();
+          if (!(await persistVault())) return;
           renderPasskeys();
           showToast('Passkey deleted');
         },
@@ -1214,7 +1224,7 @@ function openPasswordModal(existing = null) {
       } else {
         vaultData.passwords.unshift(entry);
       }
-      await persistVault();
+      if (!(await persistVault())) return;
       renderPasswords();
       showToast(existing ? 'Password updated' : 'Password added');
     }
@@ -1242,7 +1252,7 @@ function openNoteModal(existing = null) {
       } else {
         vaultData.notes.unshift(entry);
       }
-      await persistVault();
+      if (!(await persistVault())) return;
       renderNotes();
       showToast('Note saved');
     }
@@ -1269,7 +1279,7 @@ function openPasskeyModal() {
         vaultData.passkeys = [];
       }
       vaultData.passkeys.unshift(pk);
-      await persistVault();
+      if (!(await persistVault())) return;
       renderPasskeys();
       showToast('Passkey (ES256) generated');
     }
@@ -1293,7 +1303,7 @@ function openBookmarkModal() {
         folder: 'Private',
         createdAt: Date.now(),
       });
-      await persistVault();
+      if (!(await persistVault())) return;
       renderBookmarks();
       showToast('Bookmark added to vault');
     }
@@ -1662,7 +1672,7 @@ $('toggle-cookie-vault').addEventListener('change', async (e) => {
     }
   }
   vaultData.settings.cookieVaultEnabled = e.target.checked;
-  await persistVault();
+  if (!(await persistVault())) return;
   showToast(
     e.target.checked
       ? 'Automatic session sync enabled'
@@ -1672,7 +1682,7 @@ $('toggle-cookie-vault').addEventListener('change', async (e) => {
 
 $('toggle-auto-reload').addEventListener('change', async (e) => {
   vaultData.settings.autoReloadTabsOnUnlock = e.target.checked;
-  await persistVault();
+  if (!(await persistVault())) return;
   showToast(e.target.checked ? 'Tabs will reload on unlock' : 'Auto tab reload disabled');
 });
 
@@ -1731,7 +1741,7 @@ $('btn-restore-cookies').addEventListener('click', async () => {
 
 $('toggle-history-vault').addEventListener('change', async (e) => {
   vaultData.settings.historyVaultEnabled = e.target.checked;
-  await persistVault();
+  if (!(await persistVault())) return;
   showToast(
     e.target.checked
       ? 'Automatic history sync enabled'
@@ -1741,7 +1751,7 @@ $('toggle-history-vault').addEventListener('change', async (e) => {
 
 $('toggle-history-shield').addEventListener('change', async (e) => {
   vaultData.settings.historyShieldEnabled = e.target.checked;
-  await persistVault();
+  if (!(await persistVault())) return;
   showToast(e.target.checked ? 'Live history shield enabled' : 'Live history shield disabled');
 });
 
@@ -1785,7 +1795,7 @@ $('btn-absorb-history').addEventListener('click', async () => {
 $('btn-clear-vault-history').addEventListener('click', async () => {
   if (!confirm('Delete all encrypted history entries from your vault?')) return;
   vaultData.history = [];
-  await persistVault();
+  if (!(await persistVault())) return;
   renderHistory();
   showToast('Vaulted history cleared');
 });
@@ -1935,7 +1945,7 @@ $('btn-save-settings').addEventListener('click', async () => {
     panicWipeRealVault: $('set-panic-wipe-vault').checked,
     panicWipeBrowserData: $('set-panic-wipe-browser').checked,
   };
-  await persistVault();
+  if (!(await persistVault())) return;
   showToast('Settings saved');
 });
 
@@ -1965,7 +1975,11 @@ $('file-import-input').addEventListener('change', async (e) => {
   if (!file) return;
   const buf = await file.arrayBuffer();
   const b64 = bytesToBase64(new Uint8Array(buf));
-  const res = await sendMsg({ type: 'IMPORT_VAULT', b64 });
+  const hasExisting = Boolean(storageInfo?.exists);
+  if (hasExisting && !confirm('A vault already exists. Replace it with this .vault file? The current vault will be overwritten.')) {
+    return;
+  }
+  const res = await sendMsg({ type: 'IMPORT_VAULT', b64, confirm: true });
   if (!res.ok) {
     showToast(res.error || 'Import failed');
     return;
