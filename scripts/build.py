@@ -86,12 +86,34 @@ def main(argv=None):
     ap.add_argument("--print-id", action="store_true", help="Print resolved Firefox id and source, then exit.")
     args = ap.parse_args(argv)
 
-    ff_id, source = resolve_firefox_id(args.firefox_id, os.environ)
-
     if args.print_id:
+        built = os.path.join(DIST_DIR, "firefox", "manifest.json")
+        archive = os.path.join(DIST_DIR, "falsefloor-firefox.xpi")
+        identity = None
+        for path in (built, archive):
+            if not os.path.exists(path):
+                continue
+            if path == built:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+            else:
+                with zipfile.ZipFile(path) as zf:
+                    data = json.loads(zf.read("manifest.json"))
+            current = data["browser_specific_settings"]["gecko"]["id"], data["version"]
+            if identity and identity != current:
+                ap.error("Firefox manifest and XPI disagree; rebuild before signing or installing.")
+            identity = current
+        if identity:
+            ff_id, source = identity[0], "built"
+            for override in (args.firefox_id, os.getenv("FALSEFLOOR_FIREFOX_ID", ""), os.getenv("KEYSTONE_FIREFOX_ID", "")):
+                if override.strip() and override.strip() != ff_id:
+                    ap.error(f"Requested Firefox ID conflicts with built ID {ff_id}; rebuild first.")
+        else:
+            ff_id, source = resolve_firefox_id(args.firefox_id, os.environ)
         print(f"{ff_id}\t{source}")
         return 0
 
+    ff_id, _ = resolve_firefox_id(args.firefox_id, os.environ)
     os.makedirs(DIST_DIR, exist_ok=True)
     build_target("chrome", "manifest.chrome.json")
     build_target("firefox", "manifest.firefox.json", firefox_id=ff_id)

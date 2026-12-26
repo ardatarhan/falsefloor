@@ -17,12 +17,13 @@ browser does not disarm the watchdog guarding a concurrently open browser.
 
 import argparse
 import fnmatch
-import glob
 import json
 import os
 import sqlite3
 import sys
 import time
+
+import nullvault_txn as txn
 
 
 def get_vault_dir():
@@ -96,7 +97,7 @@ def wait_for_browser_exit(pid, token_path, expected_token):
             time.sleep(1.0)
 
 
-def mark_state_closed(vault_dir):
+def mark_state_closed(vault_dir, pid):
     state_path = os.path.join(vault_dir, ".state")
     if os.path.islink(state_path):
         return
@@ -105,13 +106,15 @@ def mark_state_closed(vault_dir):
         try:
             with open(state_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except Exception:
-            data = {}
+        except (ValueError, OSError):
+            return
+        if not isinstance(data, dict) or data.get("pid") not in (None, pid):
+            return
     data["pid"] = 0
     data["closed_at"] = int(time.time())
     tmp = state_path + ".wd.tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "x", encoding="utf-8") as f:
             json.dump(data, f, separators=(",", ":"))
             f.flush()
             os.fsync(f.fileno())
@@ -124,7 +127,8 @@ def mark_state_closed(vault_dir):
 
 def exec_sqlite_with_retry(db_path, statements, retries=8):
     """Run SQL cleanup safely with retry while browser releases WAL/file locks."""
-    if not os.path.exists(db_path) or os.path.islink(db_path):
+    if (not os.path.exists(db_path) or os.path.islink(db_path)
+            or os.path.islink(os.path.dirname(db_path)) or os.stat(db_path).st_nlink != 1):
         return False
     for _ in range(retries):
         try:
@@ -169,7 +173,7 @@ def _looks_like_chromium_profile(path):
     return any(os.path.exists(os.path.join(path, m)) for m in CHROMIUM_PROFILE_MARKERS)
 
 
-def _candidate_subprofiles(root, is_profile_fn, chromium=False):
+def _candidate_subprofiles(root, is_profile_fn):
     try:
         names = os.listdir(root)
     except OSError:
@@ -177,16 +181,10 @@ def _candidate_subprofiles(root, is_profile_fn, chromium=False):
     candidates = []
     for name in sorted(names):
         full = os.path.join(root, name)
-        if not os.path.isdir(full):
+        if os.path.islink(full) or not os.path.isdir(full):
             continue
         if is_profile_fn(full):
             candidates.append(full)
-    if chromium:
-        # Chromium default profile names
-        for extra in ["Default"] + sorted(glob.glob(os.path.join(root, "Profile *"))):
-            full = extra if os.path.isabs(extra) else os.path.join(root, extra)
-            if os.path.isdir(full) and full not in candidates and _looks_like_chromium_profile(full):
-                candidates.append(full)
     return candidates
 
 
@@ -207,19 +205,9 @@ def resolve_single_profile(profile_root, browser, profile_match):
     if browser not in ("firefox", "chrome", "brave", "edge"):
         return None
     is_profile_fn = _looks_like_firefox_profile if browser == "firefox" else _looks_like_chromium_profile
-    if is_profile_fn(profile_root):
-        return profile_root
-    candidates = _candidate_subprofiles(
-        profile_root, is_profile_fn, chromium=(browser != "firefox")
-    )
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) == 0:
-        return None
-    if not profile_match:
-        # Ambiguous without an explicit match → refuse to touch anything.
-        return None
-    matched = [c for c in candidates if fnmatch.fnmatch(os.path.basename(c), profile_match)]
+    candidates = ([os.path.normpath(profile_root)] if is_profile_fn(profile_root)
+                  else _candidate_subprofiles(profile_root, is_profile_fn))
+    matched = [c for c in candidates if not profile_match or fnmatch.fnmatch(os.path.basename(c), profile_match)]
     if len(matched) == 1:
         return matched[0]
     return None
@@ -299,15 +287,19 @@ def main():
     if not browser_exited:
         return
 
-    mark_state_closed(vault_dir)
-    if not os.path.exists(vault_path) or os.path.getsize(vault_path) != 2097152:
+    if os.path.islink(vault_dir) or not os.path.isdir(vault_dir):
         return
+    with txn.locked_vault_dir(vault_dir):
+        if not args.token or os.path.islink(token_path) or read_token(token_path) != args.token:
+            return
+        mark_state_closed(vault_dir, args.pid)
+        os.remove(token_path)
 
-    # Give browser a moment to finish flushing SQLite WAL files on exit.
+    if not args.profile_root or not (args.wipe_cookies or args.wipe_history):
+        return
+    if not os.path.isfile(vault_path) or os.path.getsize(vault_path) != 2097152:
+        return
     time.sleep(0.8)
-
-    # Profile scrub is OPT-IN ONLY. Absent --profile-root we never iterate
-    # browser profile directories and never open any SQLite file.
     target_profile = resolve_single_profile(args.profile_root, args.browser, args.profile_match)
     if target_profile is not None:
         if args.browser == "firefox":
@@ -315,13 +307,6 @@ def main():
         else:
             wipe_chromium_profile(target_profile, bool(args.wipe_cookies), bool(args.wipe_history))
 
-    # Only clean up the token file if it's still ours, so a disarm-then-rearm
-    # race can't delete the fresh session's token.
-    if read_token(token_path) == args.token:
-        try:
-            os.remove(token_path)
-        except OSError:
-            pass
 
 
 if __name__ == "__main__":

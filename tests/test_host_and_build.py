@@ -2,9 +2,11 @@
 """Automated verification tests for NullVault build & chunked cross-platform Native Host."""
 
 import base64
+import hashlib
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -13,8 +15,19 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST_PY = os.path.join(ROOT, "native-host", "nullvault_host.py")
-WATCHDOG_PY = os.path.join(ROOT, "native-host", "nullvault_watchdog.py")
+def isolated_script(home, script="nullvault_host.py"):
+    for name in ("nullvault_host.py", "nullvault_watchdog.py", "nullvault_txn.py"):
+        shutil.copyfile(os.path.join(ROOT, "native-host", name), os.path.join(home, name))
+    return os.path.join(home, script)
+
+
+def close_host(proc):
+    with proc:
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
 BUILD_PY = os.path.join(ROOT, "scripts", "build.py")
 CONTAINER_SIZE = 2097152
 CHUNK_SIZE = 262144
@@ -101,7 +114,7 @@ def test_native_host_chunked_protocol_and_shredding():
         env["LOCALAPPDATA"] = tmpdir
 
         proc = subprocess.Popen(
-            [sys.executable, HOST_PY],
+            [sys.executable, "-I", isolated_script(tmpdir)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -118,10 +131,7 @@ def test_native_host_chunked_protocol_and_shredding():
             assert tmpdir in vault_path
 
             # 2. Reject incomplete commit
-            send_native_msg(
-                proc, {"cmd": "write_chunk", "offset": 0, "data": base64.b64encode(b"tiny").decode("ascii")}
-            )
-            bad = send_native_msg(proc, {"cmd": "write_commit", "shredFirst": False})
+            bad = write_chunked(proc, b"tiny")
             assert bad["ok"] is False
 
             # 3. Write valid 2 MB container in 256 KB chunks (each < 1 MB limit!)
@@ -149,10 +159,11 @@ def test_native_host_chunked_protocol_and_shredding():
             victim = os.path.join(tmpdir, "victim.txt")
             with open(victim, "wb") as f:
                 f.write(b"SAFE_VICTIM_CONTENT")
-            part_path = vault_path + ".part"
+            tx_id = secrets.token_hex(16)
+            part_path = vault_path + f".tx-{tx_id}.part"
             os.symlink(victim, part_path)
             sym_res = send_native_msg(
-                proc, {"cmd": "write_chunk", "offset": 0, "data": base64.b64encode(b"PWNED").decode("ascii")}
+                proc, {"cmd": "write_chunk", "transactionId": tx_id, "offset": 0, "data": base64.b64encode(b"PWNED").decode("ascii")}
             )
             assert sym_res["ok"] is False, "Host MUST reject symlink writes"
             with open(victim, "rb") as f:
@@ -166,7 +177,7 @@ def test_native_host_chunked_protocol_and_shredding():
             assert read_chunked(proc) == payload2
 
             # 9. Shred delete (removes vault.bin and .state)
-            sd = send_native_msg(proc, {"cmd": "shred_delete"})
+            sd = send_native_msg(proc, {"cmd": "shred_delete", "expectedRevision": sw["revision"]})
             assert sd["ok"] is True
             assert not os.path.exists(vault_path)
             st_after = send_native_msg(proc, {"cmd": "get_state"})
@@ -175,14 +186,7 @@ def test_native_host_chunked_protocol_and_shredding():
             # 9b. Secure Enclave status & atomic staged device-key commit/clear/shred
             se_st = send_native_msg(proc, {"cmd": "se_status"})
             assert se_st["ok"] is True and se_st["enabled"] is False, se_st
-            assert isinstance(se_st["available"], bool), se_st
-            if (
-                sys.platform == "darwin"
-                and os.environ.get("CI") != "true"
-                and os.uname().machine == "arm64"
-                and os.path.exists(os.path.join(ROOT, "native-host", "nullvault-touchid"))
-            ):
-                assert se_st["available"] is True, se_st
+            assert se_st["available"] is False, se_st
 
             # Commit with deviceKeyAction="commit" MUST fail when the per-txid
             # staged device key file is missing.
@@ -195,8 +199,12 @@ def test_native_host_chunked_protocol_and_shredding():
             dk_path = os.path.join(vault_dir, ".device_key")
             tx_id = secrets.token_hex(16)
             dk_staged = os.path.join(vault_dir, f".device_key.tx-{tx_id}.staged")
-            with open(dk_staged, "w", encoding="utf-8") as f:
-                json.dump({"v": 1, "seKeyB64": "AAAA", "peerPubB64": "BBBB"}, f)
+            blob = b'{"v":1,"seKeyB64":"AAAA","peerPubB64":"BBBB"}'
+            with open(dk_staged, "wb") as f:
+                f.write(blob)
+            with open(os.path.join(vault_dir, ".txn", tx_id + ".json"), "w") as f:
+                json.dump({"pid": proc.pid, "started_at": time.time(),
+                           "key_digest": hashlib.sha256(blob).hexdigest()}, f)
             ok_dk = write_chunked(
                 proc, os.urandom(CONTAINER_SIZE),
                 device_key_action="commit", transaction_id=tx_id,
@@ -219,7 +227,7 @@ def test_native_host_chunked_protocol_and_shredding():
             # Full shred_delete also removes .device_key
             with open(dk_path, "w", encoding="utf-8") as f:
                 json.dump({"v": 1, "seKeyB64": "AAAA", "peerPubB64": "BBBB"}, f)
-            assert send_native_msg(proc, {"cmd": "shred_delete"})["ok"] is True
+            assert send_native_msg(proc, {"cmd": "shred_delete", "expectedRevision": unbind_res["revision"]})["ok"] is True
             assert not os.path.exists(dk_path)
 
             # 10. macOS Vision QR scan via Native Host
@@ -241,14 +249,18 @@ def test_native_host_chunked_protocol_and_shredding():
                     check=True,
                 )
                 with open(qr_png, "rb") as qf:
-                    qr_b64 = base64.b64encode(qf.read()).decode("ascii")
-                qr_res = send_native_msg(proc, {"cmd": "scan_qr", "imageB64": qr_b64})
+                    image = qf.read()
+                helper = os.path.join(ROOT, "native-host", "nullvault-touchid")
+                assert not os.path.islink(helper)
+                qr_res = json.loads(subprocess.run(
+                    [helper, "scan-qr"], input=image,
+                    stdout=subprocess.PIPE, check=True, timeout=10, env=env,
+                ).stdout)
                 assert qr_res["ok"] is True, qr_res
                 assert expected_uri in qr_res["codes"], qr_res
                 print("[PASS] Native Host macOS Vision 2FA QR decoding")
         finally:
-            proc.stdin.close()
-            proc.wait(timeout=5)
+            close_host(proc)
 
     print("[PASS] Chunked 2 MB Native Host (< 1 MB/msg limit) & 3-pass shredding")
 
@@ -306,7 +318,7 @@ def test_smart_browser_exit_watchdog():
         watchdog = subprocess.Popen(
             [
                 sys.executable,
-                WATCHDOG_PY,
+                isolated_script(tmpdir, "nullvault_watchdog.py"),
                 "--pid",
                 str(fake_browser.pid),
                 "--browser",
@@ -357,8 +369,10 @@ def test_smart_browser_exit_watchdog():
         finally:
             if fake_browser.poll() is None:
                 fake_browser.kill()
+                fake_browser.wait()
             if watchdog.poll() is None:
                 watchdog.kill()
+                watchdog.wait()
 
     print("[PASS] Smart OS-level browser-exit watchdog (zero false wipes + SQLite cleanup on exit)")
 

@@ -19,7 +19,6 @@ import {
   api,
   armBrowserWatchdog,
   clearBiometric,
-  clearDeviceBind,
   deriveDeviceSecret,
   destroyAllContainers,
   disarmBrowserWatchdog,
@@ -30,7 +29,6 @@ import {
   getStorageStatus,
   loadContainer,
   loadMeta,
-  StorageConflictError,
   prepareDeviceBind,
   saveContainer,
   saveMeta,
@@ -53,16 +51,8 @@ import {
   evaluateAutoLock,
   migrateAutoLockSettings,
 } from './autolock.js';
-import {
-  collectBurnTargetsForTab,
-  ensureGhostTabEntry,
-  hostsShareSite,
-  isGhostTab,
-  isHostMatchedByGhost,
-  isUrlMatchedByGhost,
-  recordGhostTabVisit,
-  spareActiveRegularHosts,
-} from './ghost.js';
+import { closePrivateTab, isGhostTab, openPrivateTab } from './ghost.js';
+import { removeSavedCookies, removeSavedHistory } from './cleanup.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
 const SYNC_ALARM = 'nullvault_live_sync';
@@ -96,9 +86,12 @@ function getSessionDeviceSecretBytes() {
 
 async function armWatchdogForCurrentSession() {
   if (!session.unlocked || session.slot !== 'real') return;
-  const wipeCookies = session.data?.settings?.cookieVaultEnabled !== false;
-  const wipeHistory = session.data?.settings?.historyVaultEnabled !== false;
-  const res = await armBrowserWatchdog({ wipeCookies, wipeHistory });
+  if (session.base?.mode !== 'native') return;
+  if (session.base.protocol === 1) {
+    await disarmBrowserWatchdog();
+    return;
+  }
+  const res = await armBrowserWatchdog();
   if (res.ok && res.pid > 0) {
     session.browserPid = res.pid;
     await saveSessionToRam();
@@ -163,6 +156,7 @@ async function ensureSessionHydrated() {
     const res = await api.storage.session.get([SESSION_RAM_KEY]);
     const saved = res?.[SESSION_RAM_KEY];
     if (saved && saved.unlocked && saved.data) {
+      if (!saved.base?.revision) return clearSession();
       // Smart OS-level check: confirm the browser PID did not change (i.e. browser wasn't restarted)
       if (saved.browserPid && saved.browserPid > 0) {
         const current = await getBrowserProcessInfo();
@@ -227,124 +221,20 @@ function updateGhostBadgeForTab(tabId, active) {
 }
 
 async function burnGhostTab(tabId, { closeTab = false } = {}) {
-  if (!session.ghostTabs || !isGhostTab(session.ghostTabs, tabId)) {
-    return { burned: false, cookiesRemoved: 0, urlsRemoved: 0 };
-  }
-  let targets = collectBurnTargetsForTab(session.ghostTabs, tabId);
-  delete session.ghostTabs[String(tabId)];
-  updateGhostBadgeForTab(tabId, false);
+  const entries = session.ghostTabs;
+  if (!isGhostTab(entries, tabId)) return {burned:false};
+  if (closeTab) await closePrivateTab(api, entries, tabId);
+  delete entries[tabId];
   await saveSessionToRam();
-
-  // Spare any host the user still has open in a REGULAR (non-ghost) tab:
-  // burning a ghost tab must never log the user out of their normal session.
-  try {
-    if (api.tabs && typeof api.tabs.query === 'function') {
-      const allTabs = await api.tabs.query({});
-      const regularHosts = [];
-      for (const t of allTabs || []) {
-        if (!t?.url || !/^https?:\/\//i.test(t.url)) continue;
-        if (isGhostTab(session.ghostTabs, t.id)) continue;
-        try {
-          regularHosts.push(new URL(t.url).hostname.toLowerCase());
-        } catch {
-          // Ignore unparsable URLs
-        }
-      }
-      targets = spareActiveRegularHosts(targets, regularHosts);
-    }
-  } catch {
-    // Tab query unavailable: keep original targets
-  }
-
-  let cookiesRemoved = 0;
-  let urlsRemoved = 0;
-
-  isSuppressingCookieEvents = true;
-  isRestoringHistory = true;
-  try {
-    // 1. Remove every cookie belonging to burned hosts (including partitioned cookies)
-    if (targets.hosts.length > 0 && api.cookies && typeof api.cookies.remove === 'function') {
-      const allCookies = await getAllBrowserCookies();
-      for (const c of allCookies) {
-        if (!c?.domain || !c?.name) continue;
-        if (!targets.hosts.some((h) => hostsShareSite(c.domain, h))) continue;
-        const details = {
-          url: buildCookieUrl(c.domain, c.path || '/', Boolean(c.secure)),
-          name: c.name,
-        };
-        if (c.storeId) details.storeId = c.storeId;
-        if (c.firstPartyDomain) details.firstPartyDomain = c.firstPartyDomain;
-        if (c.partitionKey) details.partitionKey = c.partitionKey;
-        try {
-          await api.cookies.remove(details);
-          cookiesRemoved++;
-        } catch {
-          // Retry minimal removal
-          try {
-            await api.cookies.remove({ url: details.url, name: details.name });
-            cookiesRemoved++;
-          } catch {
-            // Ignore
-          }
-        }
-      }
-    }
-
-    // 2. Remove every visited URL from browser history
-    if (targets.urls.length > 0 && api.history && typeof api.history.deleteUrl === 'function') {
-      for (const u of targets.urls) {
-        try {
-          await api.history.deleteUrl({ url: u });
-          urlsRemoved++;
-        } catch {
-          // Ignore
-        }
-      }
-    }
-
-    // 3. Clear origin-scoped storage (localStorage, indexedDB, cache, serviceWorkers)
-    if (targets.origins.length > 0 && api.browsingData && typeof api.browsingData.remove === 'function') {
-      try {
-        await api.browsingData.remove(
-          { origins: targets.origins },
-          { cookies: true, localStorage: true, indexedDB: true, cache: true, serviceWorkers: true }
-        );
-      } catch {
-        // Firefox fallback (some versions restrict origins on certain types)
-        try {
-          await api.browsingData.remove({ origins: targets.origins }, { localStorage: true });
-        } catch {
-          // Ignore
-        }
-      }
-    }
-
-    if (closeTab && api.tabs && typeof api.tabs.remove === 'function') {
-      try {
-        await api.tabs.remove(Number(tabId));
-      } catch {
-        // Tab may already be closed
-      }
-    }
-  } finally {
-    isRestoringHistory = false;
-    setTimeout(() => {
-      isSuppressingCookieEvents = false;
-    }, 600);
-  }
-
-  return { burned: true, cookiesRemoved, urlsRemoved };
+  return {burned:true};
 }
 
-async function burnAllGhostTabs({ closeTabs = false } = {}) {
-  if (!session.ghostTabs || typeof session.ghostTabs !== 'object') return { burnedTabs: 0 };
-  const ids = Object.keys(session.ghostTabs).map((k) => Number(k));
+async function burnAllGhostTabs() {
   let burnedTabs = 0;
-  for (const id of ids) {
-    const res = await burnGhostTab(id, { closeTab: closeTabs });
-    if (res.burned) burnedTabs++;
+  for (const id of Object.keys(session.ghostTabs)) {
+    if ((await burnGhostTab(id, {closeTab:true})).burned) burnedTabs++;
   }
-  return { burnedTabs };
+  return {burnedTabs};
 }
 
 function updateBadge() {
@@ -371,6 +261,10 @@ function queryIdleState(seconds = 60) {
   }
   return new Promise((resolve) => {
     try {
+      if (typeof browser !== 'undefined') {
+        api.idle.queryState(seconds).then(resolve, () => resolve('idle'));
+        return;
+      }
       const maybePromise = api.idle.queryState(seconds, (state) => {
         resolve(state || 'active');
       });
@@ -563,12 +457,8 @@ async function getAllBrowserCookies() {
     // Fallback for browsers without partitionKey filter
   }
 
-  // 2. Standard unpartitioned query
-  try {
-    addList(await api.cookies.getAll({}));
-  } catch {
-    // Ignore
-  }
+  // A denied read is not an empty store.
+  addList(await api.cookies.getAll({}));
 
   // 3. All non-private cookie stores (Firefox Multi-Account Containers, etc.)
   if (typeof api.cookies.getAllCookieStores === 'function') {
@@ -622,11 +512,10 @@ async function captureCookiesIntoVault({ wipeAfter = true, persist = true } = {}
     byKey.set(cookieKeyFromCompact(existing), existing);
   }
 
-  let captured = 0;
+  const records = [];
   let changed = pruned > 0;
   for (const c of browserCookies) {
     if (!c.domain || !c.name) continue;
-    if (isHostMatchedByGhost(c.domain, session.ghostTabs)) continue;
     if (!c.session && typeof c.expirationDate === 'number' && c.expirationDate < nowSec) {
       continue;
     }
@@ -637,7 +526,7 @@ async function captureCookiesIntoVault({ wipeAfter = true, persist = true } = {}
       changed = true;
     }
     byKey.set(key, compact);
-    captured++;
+    records.push(compact);
   }
 
   session.data.cookies = Array.from(byKey.values());
@@ -648,34 +537,10 @@ async function captureCookiesIntoVault({ wipeAfter = true, persist = true } = {}
     await persistCurrentSession();
   }
 
-  if (wipeAfter) {
-    isSuppressingCookieEvents = true;
-    try {
-      if (browserCookies.length > 0) {
-        await Promise.allSettled(
-          browserCookies.map((c) => {
-            const rm = {
-              url: buildCookieUrl(c.domain, c.path, c.secure),
-              name: c.name,
-              storeId: c.storeId,
-            };
-            if (c.partitionKey) rm.partitionKey = c.partitionKey;
-            if (c.firstPartyDomain) rm.firstPartyDomain = c.firstPartyDomain;
-            return api.cookies.remove(rm);
-          })
-        );
-      }
-      if (api.browsingData && typeof api.browsingData.remove === 'function') {
-        await api.browsingData.remove({ since: 0 }, { cookies: true }).catch(() => {});
-      }
-    } finally {
-      setTimeout(() => {
-        isSuppressingCookieEvents = false;
-      }, 1000);
-    }
-  }
-
-  return { captured, changed, totalInVault: session.data.cookies.length };
+  const skipped = wipeAfter && persist ? await cleanSavedRecords(records, []) : 0;
+  return { captured: records.length, changed, totalInVault: session.data.cookies.length,
+    warning: skipped ? 'Some cookies changed or could not be removed.' : null,
+    ...(!persist && {records}) };
 }
 
 async function reloadMatchingTabs(domainsSet) {
@@ -686,7 +551,7 @@ async function reloadMatchingTabs(domainsSet) {
   try {
     const tabs = await api.tabs.query({});
     for (const t of tabs || []) {
-      if (!t?.id || !t.url || !/^https?:\/\//i.test(t.url)) continue;
+      if (!t?.id || t.incognito || !t.url || !/^https?:\/\//i.test(t.url)) continue;
       let host = '';
       try {
         host = new URL(t.url).hostname.replace(/^www\./i, '').toLowerCase();
@@ -731,7 +596,7 @@ async function restoreCookieList(list, { reloadTabs = false } = {}) {
       const batch = list.slice(i, i + BATCH_SIZE);
       await Promise.allSettled(
         batch.map(async (c) => {
-          if (!c || !c.d || !c.n) return;
+          if (!c || !c.d || !c.n || isPrivateStoreId(c.st)) return;
           if (typeof c.e === 'number' && c.e < nowSec) {
             expiredSkipped++;
             return;
@@ -777,28 +642,11 @@ async function restoreCookieList(list, { reloadTabs = false } = {}) {
           };
 
           try {
-            await api.cookies.set(details);
-            markSuccess();
+            if (await api.cookies.set(details)) markSuccess();
+            else failed++;
           } catch {
-            // Retry 1: drop container/browser-specific fields for cross-browser Firefox <-> Chrome portability
-            delete details.storeId;
-            delete details.partitionKey;
-            delete details.firstPartyDomain;
-            try {
-              await api.cookies.set(details);
-              markSuccess();
-            } catch {
-              // Retry 2: also relax sameSite & try HTTPS URL if strict policy rejected HTTP
-              delete details.sameSite;
-              details.secure = true;
-              details.url = buildCookieUrl(c.d, path, true);
-              try {
-                await api.cookies.set(details);
-                markSuccess();
-              } catch {
-                failed++;
-              }
-            }
+            // Never broaden a cookie's scope to work around an unsupported store.
+            failed++;
           }
         })
       );
@@ -831,13 +679,18 @@ async function restoreCookieList(list, { reloadTabs = false } = {}) {
   };
 }
 
-async function restoreCookiesFromVault({ reloadTabs = false } = {}) {
-  return restoreCookieList(session.data?.cookies || [], { reloadTabs });
+async function restoreCookiesFromVault({ reloadTabs = false, missingOnly = false } = {}) {
+  let list = session.data?.cookies || [];
+  if (missingOnly) {
+    const current = new Set((await getAllBrowserCookies()).map(c => cookieKeyFromCompact(compactCookie(c))));
+    list = list.filter(c => !current.has(cookieKeyFromCompact(c)));
+  }
+  return restoreCookieList(list, { reloadTabs });
 }
 
 async function captureHistoryIntoVault({ wipeAfter = true, persist = true } = {}) {
   if (!api.history || typeof api.history.search !== 'function') {
-    return { added: 0 };
+    throw new Error('History access unavailable.');
   }
 
   const items = await api.history.search({ text: '', startTime: 0, maxResults: MAX_HISTORY_ITEMS });
@@ -862,9 +715,6 @@ async function captureHistoryIntoVault({ wipeAfter = true, persist = true } = {}
     ) {
       continue;
     }
-    if (isUrlMatchedByGhost(it.url, session.ghostTabs)) {
-      continue;
-    }
     const existing = byUrl.get(it.url);
     if (!existing) added++;
     byUrl.set(it.url, {
@@ -883,15 +733,12 @@ async function captureHistoryIntoVault({ wipeAfter = true, persist = true } = {}
     await persistCurrentSession();
   }
 
-  if (wipeAfter) {
-    try {
-      await api.history.deleteAll();
-    } catch {
-      // Ignore deleteAll errors
-    }
-  }
-
-  return { added, totalInVault: session.data.history.length };
+  const kept = new Map(session.data.history.map(h => [h.url, h.visitedAt]));
+  const records = items.filter(item => kept.get(item.url) === item.lastVisitTime && /^https?:\/\//i.test(item.url));
+  const skipped = wipeAfter && persist ? await cleanSavedRecords([], records) : 0;
+  return { added, totalInVault: session.data.history.length,
+    warning: skipped || records.length !== items.length ? 'Some history entries were left in the browser.' : null,
+    ...(!persist && {records}) };
 }
 
 async function restoreHistoryFromVault() {
@@ -974,127 +821,66 @@ async function getLiveBrowserStats() {
   return { browserCookies, browserHistory };
 }
 
+async function cleanSavedRecords(cookies, history) {
+  isSuppressingCookieEvents = true;
+  isRestoringHistory = true;
+  try {
+    return await removeSavedCookies(api, cookies, compactCookie) + await removeSavedHistory(api, history);
+  } finally {
+    isSuppressingCookieEvents = false;
+    isRestoringHistory = false;
+  }
+}
+
+let lockWarning = null;
 async function lockVaultSafely() {
   if (lockInFlight) return lockInFlight;
+  if (!session.unlocked) return {ok:true};
   lockInFlight = (async () => {
-    if (persistTimer) {
-      clearTimeout(persistTimer);
-      persistTimer = null;
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    lockWarning = null;
+    try {
+      await burnAllGhostTabs();
+      if (session.slot === 'real') {
+        const options = {wipeAfter:false, persist:false};
+        const settings = session.data.settings;
+        const cookies = settings.cookieVaultEnabled !== false ? await captureCookiesIntoVault(options) : {records:[]};
+        const history = settings.historyVaultEnabled !== false ? await captureHistoryIntoVault(options) : {records:[]};
+        if (!cookies.records || !history.records) throw new Error('Browser data could not be captured.');
+        await persistCurrentSession();
+        const skipped = await cleanSavedRecords(cookies.records, history.records);
+        if (skipped || history.warning) lockWarning = 'Locked. Some browser records were preserved.';
+      } else {
+        await persistChain;
+      }
+      return {ok:true, warning:lockWarning};
+    } catch (error) {
+      lockWarning = `Locked without completing sync. ${error.message}`;
+      return {ok:false, error:lockWarning};
+    } finally {
+      if (session.base?.mode === 'native') await disarmBrowserWatchdog();
+      await clearSession();
     }
-
-    if (session.unlocked && session.slot === 'real') {
-      // Burn any active Ghost Tabs BEFORE capturing browser cookies/history into vault.bin
-      await burnAllGhostTabs({ closeTabs: false }).catch(() => {});
-
-      const syncCookies = session.data?.settings?.cookieVaultEnabled !== false;
-      const syncHistory = session.data?.settings?.historyVaultEnabled !== false;
-
-      // 1. Capture latest cookies & history into memory first (without wiping yet)
-      if (syncCookies) {
-        try {
-          await captureCookiesIntoVault({ wipeAfter: false, persist: false });
-        } catch {
-          // Ignore if cookie permission not granted
-        }
-      }
-      if (syncHistory) {
-        try {
-          await captureHistoryIntoVault({ wipeAfter: false, persist: false });
-        } catch {
-          // Ignore
-        }
-      }
-
-      // 2. Persist ONCE atomically to disk — ONLY wipe browser if encrypted save succeeded!
-      let persistOk = false;
-      try {
-        persistOk = (await persistCurrentSession()) === true;
-      } catch {
-        persistOk = false;
-      }
-
-      // 3. Wipe browser cookies & history/traces while suppressing cookie & history events
-      if (persistOk) {
-        isSuppressingCookieEvents = true;
-        isRestoringHistory = true;
-        try {
-          const dataToRemove = {};
-          if (syncCookies) {
-            dataToRemove.cookies = true;
-          }
-          if (syncHistory) {
-            dataToRemove.history = true;
-            dataToRemove.downloads = true;
-            dataToRemove.formData = true;
-            dataToRemove.cache = true;
-          }
-          if (
-            Object.keys(dataToRemove).length > 0 &&
-            api.browsingData &&
-            typeof api.browsingData.remove === 'function'
-          ) {
-            try {
-              await api.browsingData.remove({ since: 0 }, dataToRemove);
-            } catch {
-              const fallback = {};
-              if (syncCookies) fallback.cookies = true;
-              if (syncHistory) fallback.history = true;
-              if (Object.keys(fallback).length > 0) {
-                await api.browsingData.remove({ since: 0 }, fallback).catch(() => {});
-              }
-            }
-          }
-          if (syncHistory && api.history && typeof api.history.deleteAll === 'function') {
-            await api.history.deleteAll().catch(() => {});
-          }
-        } finally {
-          isRestoringHistory = false;
-          setTimeout(() => {
-            isSuppressingCookieEvents = false;
-          }, 1000);
-        }
-      }
-    }
-    // Browser was already cleanly wiped on lock — disarm detached exit watchdog
-    await disarmBrowserWatchdog();
-    await clearSession();
-  })().finally(() => {
-    lockInFlight = null;
-  });
+  })().finally(() => { lockInFlight = null; });
   return lockInFlight;
 }
 
-function persistCurrentSession({ shredPrevious = false } = {}) {
-  // Serialize all disk writes through persistChain to prevent chunk race conditions
+function persistCurrentSession({patch = null} = {}) {
+  const owner = session;
   const task = persistChain.then(async () => {
-    if (!session.unlocked || !session.data) return false;
-    if (session.ephemeralDecoy) return false;
-
-    const { bytes } = await loadContainer();
-    if (!bytes) return false;
-
-    session.data.updatedAt = Date.now();
-    await saveSessionToRam();
-    const deviceSecret = getSessionDeviceSecretBytes();
-    const updated = await updateContainerSlot(bytes, session.slot, session.password, session.data, {
-      deviceSecret,
-    });
-    try {
-      await saveContainer(updated, { shredPrevious, requireNative: Boolean(deviceSecret) });
-    } catch (err) {
-      if (!(err instanceof StorageConflictError)) throw err;
-      // Another browser committed first: re-read the fresh container, re-encrypt our
-      // slot on top of it, and retry exactly once. Our in-RAM session data wins for
-      // our own slot; the other slot's fresh bytes are preserved.
-      const fresh = await loadContainer();
-      if (!fresh.bytes) throw err;
-      const merged = await updateContainerSlot(fresh.bytes, session.slot, session.password, session.data, {
-        deviceSecret,
-      });
-      await saveContainer(merged, { shredPrevious, requireNative: Boolean(deviceSecret) });
+    if (owner !== session || !owner.unlocked || !owner.base || owner.ephemeralDecoy) {
+      throw new Error('Vault is locked. Reopen it before saving.');
     }
-
-    if (session.slot === 'real' && session.data.settings) {
+    const base = await loadContainer(owner.base);
+    if (!base.bytes) throw new Error('Vault unavailable.');
+    const updatedAt = Date.now();
+    const updated = await updateContainerSlot(base.bytes, owner.slot, owner.password,
+      {...owner.data, ...patch, updatedAt}, {deviceSecret:getSessionDeviceSecretBytes()});
+    owner.base = await saveContainer(updated, {base});
+    Object.assign(owner.data, patch, {updatedAt});
+    await saveSessionToRam();
+    if (owner.slot === 'real' && patch?.settings) {
       await saveMeta({
         maxFailedAttempts: Number(session.data.settings.maxFailedAttempts) || 3,
         panicWipeRealVault: Boolean(session.data.settings.panicWipeRealVault),
@@ -1111,7 +897,7 @@ function scheduleDebouncedPersist() {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    persistCurrentSession().catch(() => {});
+    persistCurrentSession().catch(err => { lockWarning = `Sync failed: ${err.message}`; });
   }, 1500);
 }
 
@@ -1139,25 +925,7 @@ if (api.history && api.history.onVisited) {
       return;
     }
 
-    if (isUrlMatchedByGhost(url, session.ghostTabs)) {
-      // Zero-trace Ghost Tab: erase immediately from browser history and NEVER record in vault
-      try {
-        await api.history.deleteUrl({ url });
-      } catch {
-        // Ignore
-      }
-      return;
-    }
-
-    if (liveShield) {
-      try {
-        await api.history.deleteUrl({ url });
-      } catch {
-        // Ignore delete errors
-      }
-    }
-
-    // Continuously record into encrypted vault in real time (zero manual saving needed)
+    // Persist shielded visits before deleting their browser copy.
     if (!Array.isArray(session.data.history)) {
       session.data.history = [];
     }
@@ -1175,7 +943,14 @@ if (api.history && api.history.onVisited) {
       session.data.history.length = MAX_HISTORY_ITEMS;
     }
     await saveSessionToRam();
-    scheduleDebouncedPersist();
+    if (liveShield) {
+      try {
+        await persistCurrentSession();
+        await removeSavedHistory(api, [item]);
+      } catch (err) {
+        lockWarning = `History preserved: ${err.message}`;
+      }
+    } else scheduleDebouncedPersist();
   });
 }
 
@@ -1185,7 +960,6 @@ if (api.history && api.history.onTitleChanged) {
     await ensureSessionHydrated();
     if (!session.unlocked || session.slot !== 'real') return;
     if (!changed?.url || !changed?.title) return;
-    if (isUrlMatchedByGhost(changed.url, session.ghostTabs)) return;
     const hit = (session.data.history || []).find((h) => h.url === changed.url);
     if (hit && hit.title !== changed.title) {
       hit.title = changed.title;
@@ -1206,7 +980,6 @@ if (api.cookies && api.cookies.onChanged) {
     const c = changeInfo?.cookie;
     if (!c || !c.domain || !c.name) return;
     if (isPrivateStoreId(c.storeId)) return;
-    if (isHostMatchedByGhost(c.domain, session.ghostTabs)) return;
 
     if (!Array.isArray(session.data.cookies)) {
       session.data.cookies = [];
@@ -1258,14 +1031,13 @@ if (api.windows && api.windows.onRemoved) {
 if (api.runtime && api.runtime.onStartup) {
   api.runtime.onStartup.addListener(async () => {
     await ensureSessionHydrated();
-    // Data wiping happens only on a verified lock (after a successful encrypted save).
-    // On startup we only reset volatile session state; browser data is preserved.
+    if (session.unlocked) await clearSession();
   });
 }
 
 function storeFaviconForTab(tab) {
   if (!session.unlocked || session.slot !== 'real' || !session.data) return false;
-  if (isGhostTab(session.ghostTabs, tab?.id)) return false;
+  if (tab?.incognito || isGhostTab(session.ghostTabs, tab?.id)) return false;
   if (!tab?.url || !/^https?:\/\//i.test(tab.url)) return false;
   const fav = tab.favIconUrl;
   // Strictly offline: ONLY store browser-provided local data:image/* URIs (never fetch over network!)
@@ -1438,7 +1210,7 @@ async function injectTotpWatcherInActiveTab() {
   if (!api.tabs || typeof api.tabs.query !== 'function') return;
   try {
     const tabs = await api.tabs.query({ active: true, currentWindow: true });
-    if (tabs?.[0]) {
+    if (tabs?.[0] && !tabs[0].incognito) {
       await maybeInjectTotpWatcher(tabs[0]);
       await maybeInjectPasskeyInterceptor(tabs[0]);
       await maybeInjectLoginWatcher(tabs[0]);
@@ -1453,16 +1225,7 @@ if (api.tabs && api.tabs.onUpdated) {
   api.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     if (!changeInfo?.favIconUrl && !changeInfo?.url && changeInfo?.status !== 'complete' && changeInfo?.status !== 'loading') return;
     await ensureSessionHydrated();
-    if (session.unlocked && isGhostTab(session.ghostTabs, tabId)) {
-      const nextUrl = changeInfo?.url || tab?.url || '';
-      if (nextUrl && recordGhostTabVisit(session.ghostTabs, tabId, nextUrl)) {
-        await saveSessionToRam();
-        if (api.history && typeof api.history.deleteUrl === 'function') {
-          api.history.deleteUrl({ url: nextUrl }).catch(() => {});
-        }
-      }
-      updateGhostBadgeForTab(tabId, true);
-    }
+    if (tab?.incognito) return;
     if (changeInfo?.favIconUrl || changeInfo?.status === 'complete') {
       if (storeFaviconForTab(tab)) {
         await saveSessionToRam();
@@ -1494,6 +1257,7 @@ if (api.tabs && api.tabs.onActivated) {
     if (!session.unlocked || !activeInfo?.tabId) return;
     try {
       const tab = await api.tabs.get(activeInfo.tabId);
+      if (tab?.incognito) return;
       await maybeInjectTotpWatcher(tab);
       await maybeInjectPasskeyInterceptor(tab);
       await maybeInjectLoginWatcher(tab);
@@ -1677,23 +1441,39 @@ async function decodeQrFromTabScreenshot(dataUrl, rect, viewport) {
   }
 }
 
+// Concurrent popup, overlay and import requests must not derive edits from the same
+// stale session. Browser event recording remains independent of this queue.
+let requestQueue = Promise.resolve();
+
+async function destination(msg) {
+  await persistChain;
+  const base = await loadContainer();
+  if (base.mode !== msg.mode || base.revision !== msg.expectedRevision) {
+    throw new Error('Vault changed. Refresh and confirm again.');
+  }
+  return base;
+}
+
 // --- Message Router (strict sender verification) ---
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender && sender.id && sender.id !== api.runtime.id) {
     sendResponse({ ok: false, error: 'Unauthorized sender.' });
     return false;
   }
-  handleMessage(msg, sender)
-    .then(sendResponse)
-    .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+  requestQueue = requestQueue.then(() => handleMessage(msg, sender))
+    .catch(err => ({ok:false, error:err?.message || String(err)}))
+    .then(sendResponse, sendResponse).catch(() => {});
   return true; // keep channel open for async response
 });
 
-async function performUnlock(password, prederivedDeviceSecretB64 = null) {
+async function performUnlock(password, prederivedDeviceSecretB64 = null, biometric = false) {
   if (!password) return { ok: false, error: 'Enter your password.' };
 
-  const { bytes } = await loadContainer();
-  if (!bytes) return { ok: false, error: 'Vault not found. Please set up again.' };
+  if (session.unlocked) return {ok:false, error:'Lock the vault before opening it again.'};
+  const {bytes, ...snapshot} = await loadContainer();
+  if (!bytes) return {ok:false, error:'Vault not found.'};
+  let base = snapshot;
+  lockWarning = null;
 
   const deviceBind = await getDeviceBindStatus();
   let deviceSecretB64 = null;
@@ -1749,6 +1529,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
       unlocked: true,
       slot: 'real',
       password,
+      base,
       deviceSecretB64,
       data: opened.data,
       ephemeralDecoy: false,
@@ -1766,6 +1547,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
     let reloadedTabs = 0;
     if (session.data.settings.cookieVaultEnabled !== false && (session.data.cookies?.length || 0) > 0) {
       const r = await restoreCookiesFromVault({
+        missingOnly: true,
         reloadTabs: session.data.settings.autoReloadTabsOnUnlock !== false,
       });
       restoredCookies = r.restored;
@@ -1788,7 +1570,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
     await saveMeta({ failedAttempts: 0 });
     if (meta.panicWipeRealVault) {
       const shredded = shredRealSlot(bytes);
-      await saveContainer(shredded, { shredPrevious: true, requireNative: Boolean(deviceSecret) });
+      base = await saveContainer(shredded, {base, shredPrevious:true, requireNative:Boolean(deviceSecret)});
     }
     if (meta.panicWipeBrowserData) {
       await wipeBrowserTraces();
@@ -1798,6 +1580,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
       unlocked: true,
       slot: 'decoy',
       password,
+      base,
       deviceSecretB64,
       data: opened.data,
       ephemeralDecoy: false,
@@ -1817,6 +1600,9 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
   }
 
   // Wrong password
+  if (biometric) return {ok:false, error:'Touch ID credential is stale. Use your password.'};
+  // Never count a read racing a change of vault/device binding as an attempt.
+  await loadContainer(base);
   const nextFails = (meta.failedAttempts || 0) + 1;
   const limit = meta.maxFailedAttempts || 3;
 
@@ -1828,7 +1614,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
     const finalContainer = await updateContainerSlot(shredded, 'decoy', password, fallbackDecoy, {
       deviceSecret,
     });
-    await saveContainer(finalContainer, { shredPrevious: true, requireNative: Boolean(deviceSecret) });
+    base = await saveContainer(finalContainer, {base, shredPrevious:true, requireNative:Boolean(deviceSecret)});
     await saveMeta({ failedAttempts: 0 });
     if (meta.panicWipeBrowserData) {
       await wipeBrowserTraces();
@@ -1839,6 +1625,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
       unlocked: true,
       slot: 'decoy',
       password,
+      base,
       deviceSecretB64,
       data: fallbackDecoy,
       ephemeralDecoy: false,
@@ -1866,6 +1653,10 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null) {
 
 async function handleMessage(msg, sender = null) {
   await ensureSessionHydrated();
+  if (sender?.tab?.incognito && !sender.url?.startsWith(api.runtime.getURL(''))) {
+    return {ok:false, error:'Private tabs are excluded from vault synchronization.'};
+  }
+  if (lockInFlight) await lockInFlight;
   if (session.unlocked && msg.type !== 'LOCK') {
     await checkAutoLockAndSleep({ checkActiveBump: false });
   }
@@ -1878,8 +1669,8 @@ async function handleMessage(msg, sender = null) {
       if (session.unlocked && session.slot === 'real') {
         await syncLiveBrowserState();
       }
-      const [storage, meta, biometrics, deviceBind, liveStats] = await Promise.all([
-        getStorageStatus(),
+      const storage = await getStorageStatus();
+      const [meta, biometrics, deviceBind, liveStats] = await Promise.all([
         loadMeta(),
         getBiometricStatus(),
         getDeviceBindStatus(),
@@ -1888,6 +1679,7 @@ async function handleMessage(msg, sender = null) {
       return {
         ok: true,
         initialized: storage.exists,
+        warning: lockWarning || storage.warning,
         unlocked: session.unlocked,
         storage,
         biometrics,
@@ -1929,9 +1721,12 @@ async function handleMessage(msg, sender = null) {
       });
       const decoyData = createDefaultDecoyVaultData();
 
-      await clearDeviceBind();
+      const target = await destination(msg);
+      if (target.bytes || session.unlocked || (await getDeviceBindStatus(target.mode)).enabled) {
+        throw new Error('An existing vault or device binding was found. Setup cancelled.');
+      }
       const container = await createContainer(realPassword, realData, decoyPassword, decoyData);
-      await saveContainer(container);
+      const base = await saveContainer(container, {base:target});
       await saveMeta({
         failedAttempts: 0,
         maxFailedAttempts: maxAttempts,
@@ -1944,40 +1739,37 @@ async function handleMessage(msg, sender = null) {
         unlocked: true,
         slot: 'real',
         password: realPassword,
+        base,
         deviceSecretB64: null,
         data: realData,
         ephemeralDecoy: false,
         browserPid: 0,
         lastActivityAt: now,
         lastHeartbeatAt: now,
-      ghostTabs: {},
+        ghostTabs: {},
       };
       await saveSessionToRam();
-      // Automatically snapshot current browser cookies & history into the new encrypted vault
+      lockWarning = null;
       try {
-        await captureCookiesIntoVault({ wipeAfter: false, persist: false });
-      } catch {
-        // Ignore if permission not granted
-      }
-      try {
-        await captureHistoryIntoVault({ wipeAfter: false, persist: true });
-      } catch {
-        await persistCurrentSession().catch(() => {});
+        await syncLiveBrowserState();
+        clearTimeout(persistTimer);
+        persistTimer = null;
+        await persistCurrentSession();
+      } catch (error) {
+        lockWarning = `Vault created, initial sync incomplete: ${error.message}`;
       }
       await armWatchdogForCurrentSession();
       scheduleAutoLock();
       updateBadge();
-      return { ok: true, data: session.data };
+      return { ok: true, data: session.data, warning:lockWarning };
     }
 
     case 'UNLOCK': {
       return performUnlock(msg.password, null);
     }
 
-    case 'LOCK': {
-      await lockVaultSafely();
-      return { ok: true };
-    }
+    case 'LOCK':
+      return lockVaultSafely();
 
     case 'CHANGE_PASSWORD': {
       if (!session.unlocked || !session.password) {
@@ -1994,7 +1786,7 @@ async function handleMessage(msg, sender = null) {
         return { ok: false, error: 'New password cannot match the current password.' };
       }
 
-      const { bytes } = await loadContainer();
+      const { bytes } = await loadContainer(session.base);
       if (!bytes) {
         return { ok: false, error: 'Could not read vault file.' };
       }
@@ -2027,13 +1819,13 @@ async function handleMessage(msg, sender = null) {
           persistTimer = null;
         }
         const task = persistChain.then(async () => {
-          const fresh = await loadContainer();
+          const fresh = await loadContainer(session.base);
           if (!fresh.bytes) throw new Error('Could not read vault file.');
           session.data.updatedAt = Date.now();
           const updated = await updateContainerSlot(fresh.bytes, session.slot, newPassword, session.data, {
             deviceSecret,
           });
-          await saveContainer(updated, { requireNative: Boolean(deviceSecret) });
+          session.base = await saveContainer(updated, {base:fresh, requireNative:Boolean(deviceSecret)});
           session.password = newPassword;
           await saveSessionToRam();
         });
@@ -2060,13 +1852,14 @@ async function handleMessage(msg, sender = null) {
         // Only modify Slot B when unlocked in Real Vault; in Decoy mode silently succeed
         if (session.slot === 'real') {
           const task = persistChain.then(async () => {
-            const fresh = await loadContainer();
+            const fresh = await loadContainer(session.base);
             if (!fresh.bytes) throw new Error('Could not read vault file.');
             const decoyData = createDefaultDecoyVaultData();
             const updated = await updateContainerSlot(fresh.bytes, 'decoy', newPassword, decoyData, {
               deviceSecret,
             });
-            await saveContainer(updated, { requireNative: Boolean(deviceSecret) });
+            session.base = await saveContainer(updated, {base:fresh, requireNative:Boolean(deviceSecret)});
+            await saveSessionToRam();
           });
           persistChain = task.catch(() => {});
           await task;
@@ -2103,7 +1896,7 @@ async function handleMessage(msg, sender = null) {
       }
 
       const task = persistChain.then(async () => {
-        const fresh = await loadContainer();
+        const fresh = await loadContainer(session.base);
         if (fresh.mode !== 'native' || !fresh.bytes) {
           throw new Error('Device binding requires the local disk vault (Native Host).');
         }
@@ -2130,7 +1923,7 @@ async function handleMessage(msg, sender = null) {
         }
         const newSecretBytes = base64ToBytes(seRes.secret);
         if (newSecretBytes.length !== 32) {
-          await abortDeviceBind();
+          await abortDeviceBind(seRes.transactionId);
           throw new Error('Invalid device key generated.');
         }
 
@@ -2139,9 +1932,10 @@ async function handleMessage(msg, sender = null) {
           const boundContainer = await createContainer(realPassword, session.data, decoyPassword, decoyData, {
             deviceSecret: newSecretBytes,
           });
-          await saveContainer(boundContainer, { deviceKeyAction: 'commit', requireNative: true });
+          session.base = await saveContainer(boundContainer, {base:fresh,
+            transactionId:seRes.transactionId, deviceKeyAction:'commit', requireNative:true});
         } catch (err) {
-          await abortDeviceBind();
+          await abortDeviceBind(seRes.transactionId);
           throw err;
         }
 
@@ -2177,7 +1971,7 @@ async function handleMessage(msg, sender = null) {
       }
 
       const task = persistChain.then(async () => {
-        const fresh = await loadContainer();
+        const fresh = await loadContainer(session.base);
         if (fresh.mode !== 'native' || !fresh.bytes) {
           throw new Error('Could not read local disk vault.');
         }
@@ -2211,7 +2005,7 @@ async function handleMessage(msg, sender = null) {
         const portableContainer = await createContainer(realPassword, session.data, decoyPassword, decoyData, {
           deviceSecret: null,
         });
-        await saveContainer(portableContainer, { deviceKeyAction: 'clear', requireNative: true });
+        session.base = await saveContainer(portableContainer, {base:fresh, deviceKeyAction:'clear', requireNative:true});
 
         clearKeyCache();
         session.deviceSecretB64 = null;
@@ -2248,13 +2042,13 @@ async function handleMessage(msg, sender = null) {
         if (!res || !res.ok || !res.secret || !res.deviceSecret) {
           return { ok: false, error: res?.error || 'Touch ID verification failed.' };
         }
-        return performUnlock(res.secret, res.deviceSecret);
+        return performUnlock(res.secret, res.deviceSecret, true);
       }
       const bio = await unlockWithBiometric();
       if (!bio || !bio.ok || !bio.secret) {
         return { ok: false, error: bio?.error || 'Touch ID verification failed.' };
       }
-      return performUnlock(bio.secret, null);
+      return performUnlock(bio.secret, null, true);
     }
 
     case 'SCAN_QR_IMAGE': {
@@ -2321,9 +2115,8 @@ async function handleMessage(msg, sender = null) {
           algorithm: parsed.algorithm || 'SHA-1',
           createdAt: Date.now(),
         };
-        session.data.totp.unshift(item);
+        await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
         recentScannedTotpIds.add(item.id);
-        await persistCurrentSession();
         scheduleAutoLock();
 
         const totp = await generateTotp(item);
@@ -2371,9 +2164,8 @@ async function handleMessage(msg, sender = null) {
           algorithm: parsed.algorithm || 'SHA-1',
           createdAt: Date.now(),
         };
-        session.data.totp.unshift(item);
+        await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
         recentScannedTotpIds.add(item.id);
-        await persistCurrentSession();
         scheduleAutoLock();
         const totp = await generateTotp(item);
         return {
@@ -2521,13 +2313,14 @@ async function handleMessage(msg, sender = null) {
       const finalUser = typeof msg.username === 'string' ? msg.username.trim().slice(0, 300) : rec.username;
 
       if (rec.mode === 'update' && rec.existingId) {
-        session.data.passwords = session.data.passwords.map((p) =>
+        const passwords = session.data.passwords.map((p) =>
           p.id === rec.existingId
             ? { ...p, username: finalUser || p.username, password: rec.password, updatedAt: Date.now() }
             : p
         );
+        await persistCurrentSession({patch:{passwords}});
       } else {
-        session.data.passwords.unshift({
+        const login = {
           id: generateId(),
           title: rec.title || rec.host,
           username: finalUser,
@@ -2535,9 +2328,9 @@ async function handleMessage(msg, sender = null) {
           url: rec.url,
           notes: '',
           updatedAt: Date.now(),
-        });
+        };
+        await persistCurrentSession({patch:{passwords:[login, ...session.data.passwords]}});
       }
-      await persistCurrentSession();
       scheduleAutoLock();
       return { ok: true };
     }
@@ -2624,8 +2417,7 @@ async function handleMessage(msg, sender = null) {
       if (!Array.isArray(session.data.passkeys)) {
         session.data.passkeys = [];
       }
-      session.data.passkeys.unshift(entry);
-      await persistCurrentSession();
+      await persistCurrentSession({patch:{passkeys:[entry, ...session.data.passkeys]}});
       scheduleAutoLock();
       return { ok: true, credential };
     }
@@ -2657,8 +2449,8 @@ async function handleMessage(msg, sender = null) {
         origin: tabUrl.origin,
         challengeB64Url: String(msg.challengeB64Url || ''),
       });
-      entry.signCount = nextSignCount;
-      await persistCurrentSession();
+      const passkeys = session.data.passkeys.map(p => p === entry ? {...entry, signCount:nextSignCount} : p);
+      await persistCurrentSession({patch:{passkeys}});
       scheduleAutoLock();
       return { ok: true, credential };
     }
@@ -2742,16 +2534,15 @@ async function handleMessage(msg, sender = null) {
         algorithm: entry.algorithm || 'SHA-1',
         createdAt: Date.now(),
       };
-      session.data.totp.unshift(item);
-      await persistCurrentSession();
+      await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
       scheduleAutoLock();
       return { ok: true, item, data: session.data };
     }
 
     case 'DELETE_TOTP': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      session.data.totp = (session.data.totp || []).filter((t) => t.id !== msg.id);
-      await persistCurrentSession();
+      const totp = (session.data.totp || []).filter(t => t.id !== msg.id);
+      await persistCurrentSession({patch:{totp}});
       scheduleAutoLock();
       return { ok: true, data: session.data };
     }
@@ -2792,10 +2583,10 @@ async function handleMessage(msg, sender = null) {
     case 'DELETE_DOMAIN_COOKIES': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
       const target = (msg.domain || '').toLowerCase();
-      session.data.cookies = (session.data.cookies || []).filter(
+      const cookies = (session.data.cookies || []).filter(
         (c) => (c.d || '').replace(/^\./, '').toLowerCase() !== target
       );
-      await persistCurrentSession();
+      await persistCurrentSession({patch:{cookies}});
       scheduleAutoLock();
       const liveStats = await getLiveBrowserStats();
       return { ok: true, liveStats, data: session.data };
@@ -2804,16 +2595,16 @@ async function handleMessage(msg, sender = null) {
     case 'IMPORT_ITEMS': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked. Unlock Falsefloor first.' };
       const incoming = msg.items || {};
-      const backup = JSON.parse(JSON.stringify(session.data));
+      const patch = {
+        passwords: [...(session.data.passwords || [])],
+        notes: [...(session.data.notes || [])],
+        totp: [...(session.data.totp || [])],
+      };
       const now = Date.now();
       const added = { passwords: 0, totp: 0, notes: 0 };
       let duplicates = 0;
 
-      if (!Array.isArray(session.data.passwords)) session.data.passwords = [];
-      if (!Array.isArray(session.data.totp)) session.data.totp = [];
-      if (!Array.isArray(session.data.notes)) session.data.notes = [];
-
-      const pwKeys = new Set(session.data.passwords.map(passwordKey));
+      const pwKeys = new Set(patch.passwords.map(passwordKey));
       for (const p of incoming.passwords || []) {
         const entry = {
           id: generateId(),
@@ -2831,11 +2622,11 @@ async function handleMessage(msg, sender = null) {
           continue;
         }
         pwKeys.add(key);
-        session.data.passwords.push(entry);
+        patch.passwords.push(entry);
         added.passwords++;
       }
 
-      const tKeys = new Set(session.data.totp.map(totpKey));
+      const tKeys = new Set(patch.totp.map(totpKey));
       for (const t of incoming.totp || []) {
         if (!t || !t.secret) continue;
         const entry = {
@@ -2854,11 +2645,11 @@ async function handleMessage(msg, sender = null) {
           continue;
         }
         tKeys.add(key);
-        session.data.totp.push(entry);
+        patch.totp.push(entry);
         added.totp++;
       }
 
-      const nKeys = new Set(session.data.notes.map(noteKey));
+      const nKeys = new Set(patch.notes.map(noteKey));
       for (const n of incoming.notes || []) {
         const entry = {
           id: generateId(),
@@ -2872,46 +2663,26 @@ async function handleMessage(msg, sender = null) {
           continue;
         }
         nKeys.add(key);
-        session.data.notes.push(entry);
+        patch.notes.push(entry);
         added.notes++;
       }
 
-      try {
-        await persistCurrentSession();
-      } catch (err) {
-        // Roll back so the in-memory vault never diverges from what is on disk
-        session.data = backup;
-        await saveSessionToRam();
-        return { ok: false, error: err?.message || 'Could not save vault; no items were added.' };
-      }
-      await saveSessionToRam();
+      await persistCurrentSession({patch});
       scheduleAutoLock();
       return { ok: true, added, duplicates };
     }
 
     case 'SAVE_DATA': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      if (!msg.data || typeof msg.data !== 'object') {
-        return { ok: false, error: 'Invalid vault data.' };
+      const {field, before, value} = msg;
+      if (!['passwords','bookmarks','notes','passkeys','history','settings'].includes(field) ||
+          (field === 'settings' ? !value || typeof value !== 'object' || Array.isArray(value) : !Array.isArray(value))) {
+        throw new Error('Invalid vault section.');
       }
-      // Background owns live-captured sections. A popup snapshot may be stale for
-      // these; merging prevents an old popup copy from erasing cookies/history
-      // captured since the popup last refreshed.
-      const incomingData = { ...msg.data };
-      if (session.data) {
-        incomingData.cookies = session.data.cookies || [];
-        incomingData.history = session.data.history || [];
-        incomingData.favicons = session.data.favicons || {};
+      if (JSON.stringify(before) !== JSON.stringify(session.data[field])) {
+        throw new Error('This section changed. Refresh before editing.');
       }
-      session.data = incomingData;
-      try {
-        await persistCurrentSession();
-      } catch (err) {
-        return { ok: false, error: err?.message || 'Could not save vault.', data: session.data };
-      }
-      if (session.slot === 'real') {
-        armWatchdogForCurrentSession().catch(() => {});
-      }
+      await persistCurrentSession({patch:{[field]:value}});
       scheduleAutoLock();
       updateBadge();
       return { ok: true, data: session.data };
@@ -2922,7 +2693,7 @@ async function handleMessage(msg, sender = null) {
       const res = await captureHistoryIntoVault({ wipeAfter: Boolean(msg.wipeAfter) });
       scheduleAutoLock();
       const liveStats = await getLiveBrowserStats();
-      return { ok: true, added: res.added, liveStats, data: session.data };
+      return { ok: true, added: res.added, warning:res.warning, liveStats, data: session.data };
     }
 
     case 'RESTORE_HISTORY': {
@@ -2941,54 +2712,34 @@ async function handleMessage(msg, sender = null) {
 
       const tree = await api.bookmarks.getTree();
       const found = flattenBookmarks(tree);
-      const existingUrls = new Set((session.data.bookmarks || []).map((b) => b.url));
-      let added = 0;
-
+      const bookmarks = [...(session.data.bookmarks || [])];
+      const existingUrls = new Set(bookmarks.map(b => b.url));
+      const added = [];
       for (const bm of found) {
-        if (!existingUrls.has(bm.url)) {
-          session.data.bookmarks.unshift({
-            id: bm.id,
-            title: bm.title,
-            url: bm.url,
-            folder: bm.folder,
-            createdAt: bm.createdAt,
-          });
-          existingUrls.add(bm.url);
-          added++;
-        }
+        if (existingUrls.has(bm.url)) continue;
+        existingUrls.add(bm.url);
+        const {browserId, ...entry} = bm;
+        bookmarks.unshift(entry);
+        added.push(bm);
       }
-
-      // Persist FIRST. Browser bookmarks are deleted only after the encrypted
-      // save succeeded — otherwise a failed save would destroy the only copy.
-      let persisted = false;
-      try {
-        persisted = (await persistCurrentSession()) === true;
-      } catch (err) {
-        return { ok: false, added: 0, error: err?.message || 'Could not save vault; bookmarks were NOT removed.' };
-      }
-
+      await persistCurrentSession({patch:{bookmarks}});
       let removed = 0;
-      let removeFailed = 0;
-      if (msg.wipeAfter && persisted) {
-        for (const bm of found) {
-          if (!bm.browserId) continue;
+      if (msg.wipeAfter) {
+        for (const bm of added) {
           try {
+            const [live] = await api.bookmarks.get(bm.browserId);
+            if (live.url !== bm.url || (live.title || live.url) !== bm.title) continue;
             await api.bookmarks.remove(bm.browserId);
             removed++;
           } catch {
-            removeFailed++; // Protected root/system bookmarks
+            // Protected, moved or already deleted.
           }
         }
       }
-
       scheduleAutoLock();
-      const warning =
-        msg.wipeAfter && !persisted
-          ? 'Vault save did not complete; browser bookmarks were left in place.'
-          : removeFailed > 0
-          ? `${removeFailed} bookmark(s) could not be removed from the browser.`
-          : null;
-      return { ok: true, added, removed, warning, data: session.data };
+      const warning = msg.wipeAfter && removed < found.length
+        ? 'Duplicate, changed or protected bookmarks were left in the browser.' : null;
+      return {ok:true, added:added.length, removed, warning, data:session.data};
     }
 
     case 'WIPE_BROWSER_NOW': {
@@ -3020,51 +2771,19 @@ async function handleMessage(msg, sender = null) {
       };
     }
 
-    case 'TOGGLE_GHOST_TAB': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
-        session.ghostTabs = {};
-      }
-      const tabs = await api.tabs.query({ active: true, currentWindow: true });
-      const tab = tabs?.[0];
-      if (!tab?.id) return { ok: false, error: 'No active tab found.' };
-
-      if (isGhostTab(session.ghostTabs, tab.id)) {
-        const burnRes = await burnGhostTab(tab.id, { closeTab: Boolean(msg.closeTab) });
-        return {
-          ok: true,
-          activeTabIsGhost: false,
-          activeGhostCount: Object.keys(session.ghostTabs).length,
-          ...burnRes,
-        };
-      }
-
-      ensureGhostTabEntry(session.ghostTabs, tab.id, tab.url || '');
-      updateGhostBadgeForTab(tab.id, true);
-      await saveSessionToRam();
-      return {
-        ok: true,
-        activeTabIsGhost: true,
-        activeGhostCount: Object.keys(session.ghostTabs).length,
-      };
-    }
-
+    case 'TOGGLE_GHOST_TAB':
     case 'OPEN_GHOST_TAB': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
-        session.ghostTabs = {};
+      if (!session.unlocked) return {ok:false, error:'Vault is locked.'};
+      const [tab] = msg.type === 'TOGGLE_GHOST_TAB' ? await api.tabs.query({active:true,currentWindow:true}) : [];
+      if (tab && isGhostTab(session.ghostTabs, tab.id)) {
+        await burnGhostTab(tab.id, {closeTab:true});
+        return {ok:true, activeTabIsGhost:false, activeGhostCount:Object.keys(session.ghostTabs).length};
       }
-      const created = await api.tabs.create({ url: msg.url || undefined, active: true });
-      if (!created?.id) return { ok: false, error: 'Could not open Ghost Tab.' };
-      ensureGhostTabEntry(session.ghostTabs, created.id, created.url || '');
-      updateGhostBadgeForTab(created.id, true);
+      const id = await openPrivateTab(api, tab?.url);
+      session.ghostTabs[id] = {privateTab:true};
+      updateGhostBadgeForTab(id, true);
       await saveSessionToRam();
-      return {
-        ok: true,
-        tabId: created.id,
-        activeTabIsGhost: true,
-        activeGhostCount: Object.keys(session.ghostTabs).length,
-      };
+      return {ok:true, tabId:id, activeTabIsGhost:true, activeGhostCount:Object.keys(session.ghostTabs).length};
     }
 
     case 'BURN_GHOST_TAB': {
@@ -3075,7 +2794,8 @@ async function handleMessage(msg, sender = null) {
         targetTabId = tabs?.[0]?.id;
       }
       if (!targetTabId) return { ok: false, error: 'No Ghost Tab selected.' };
-      const burnRes = await burnGhostTab(targetTabId, { closeTab: msg.closeTab !== false });
+      const burnRes = await burnGhostTab(targetTabId, { closeTab:true });
+      if (!burnRes.burned) return {ok:false, error:'Not a Ghost Tab.'};
       return {
         ok: true,
         activeTabIsGhost: false,
@@ -3086,13 +2806,13 @@ async function handleMessage(msg, sender = null) {
 
     case 'BURN_ALL_GHOST_TABS': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await burnAllGhostTabs({ closeTabs: msg.closeTabs !== false });
+      const res = await burnAllGhostTabs();
       return { ok: true, activeTabIsGhost: false, activeGhostCount: 0, ...res };
     }
 
     case 'EXPORT_VAULT': {
       if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const { bytes } = await loadContainer();
+      const { bytes } = await loadContainer(session.base);
       if (!bytes) return { ok: false, error: 'No vault available to export.' };
       return { ok: true, b64: bytesToBase64(bytes) };
     }
@@ -3105,20 +2825,30 @@ async function handleMessage(msg, sender = null) {
           error: `Invalid .vault file (expected ${CONTAINER_SIZE} bytes, got ${bytes.length} bytes).`,
         };
       }
-      // Replacing an existing vault is irreversible: require explicit confirmation.
-      const existing = await getStorageStatus();
-      if (existing.exists && msg.confirm !== true) {
-        return { ok: false, error: 'A vault already exists. Confirm replacement first.' };
+      const base = await destination(msg);
+      if (base.bytes && msg.confirm !== true) throw new Error('Confirm replacement first.');
+      if (!msg.password) throw new Error('Enter the backup password.');
+      const binding = await getDeviceBindStatus(base.mode);
+      let deviceSecret = null;
+      if (binding.enabled) {
+        const auth = await deriveDeviceSecret();
+        if (!auth?.ok || !auth.secret) throw new Error('Device authentication failed.');
+        deviceSecret = base64ToBytes(auth.secret);
       }
+      const opened = await openContainer(bytes, msg.password, {deviceSecret});
+      clearKeyCache();
+      if (!opened || opened.slot !== 'real') throw new Error('Backup or master password invalid. Current vault preserved.');
+      await saveContainer(bytes, {base});
       await clearSession();
-      await saveContainer(bytes);
-      await saveMeta({ failedAttempts: 0 });
-      return { ok: true };
+      await saveMeta({failedAttempts:0});
+      if (base.mode === 'native') await clearBiometric();
+      return {ok:true};
     }
 
     case 'RESET_ALL': {
+      const base = await destination(msg);
+      await destroyAllContainers(base);
       await clearSession();
-      await destroyAllContainers();
       return { ok: true };
     }
 

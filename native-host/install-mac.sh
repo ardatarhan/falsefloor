@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-set -o pipefail
 
 HOST_NAME="com.nullvault.host"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HOST_PY="$SCRIPT_DIR/nullvault_host.py"
 BUILD_PY="$SCRIPT_DIR/../scripts/build.py"
+ID_INFO="$(python3 "$BUILD_PY" --print-id)"
+CUSTOM_FF_ID="${ID_INFO%%$'\t'*}"
 chmod +x "$HOST_PY" "$SCRIPT_DIR/nullvault_watchdog.py"
 
 if [[ "$(uname)" == "Darwin" ]] && [[ -f "$SCRIPT_DIR/touchid_helper.swift" ]]; then
@@ -15,34 +16,19 @@ if [[ "$(uname)" == "Darwin" ]] && [[ -f "$SCRIPT_DIR/touchid_helper.swift" ]]; 
       -framework CryptoKit -framework LocalAuthentication -framework Security \
       -framework Vision -framework ImageIO -framework CoreImage -framework Metal
     chmod +x "$SCRIPT_DIR/nullvault-touchid"
-    codesign --force --sign - "$SCRIPT_DIR/nullvault-touchid" 2>/dev/null || true
+    codesign --force --sign - "$SCRIPT_DIR/nullvault-touchid"
     echo "[OK] Touch ID & Secure Enclave ready."
   else
     echo "[..] swiftc not installed; skipping Touch ID helper (Falsefloor still works without it)."
   fi
 fi
 
-# Resolve Firefox addon id from build.py whenever available so signer+installer agree.
-RESOLVED_FF_ID=""
-if [[ -f "$BUILD_PY" ]]; then
-  if RESOLVED_FF_ID="$(python3 "$BUILD_PY" --print-id 2>/dev/null | awk -F'\t' '{print $1}')"; then
-    :
-  else
-    RESOLVED_FF_ID=""
-  fi
-fi
-
 CHROME_EXT_ID="${1:-}"
-CUSTOM_FF_ID="${FALSEFLOOR_FIREFOX_ID:-${KEYSTONE_FIREFOX_ID:-}}"
-if [[ -n "$RESOLVED_FF_ID" ]]; then
-  CUSTOM_FF_ID="$RESOLVED_FF_ID"
-fi
 if [[ -z "$CHROME_EXT_ID" ]]; then
   echo "============================================================"
   echo " Falsefloor Native Host Installer (macOS / Linux)"
   echo "============================================================"
-  echo "Firefox is registered automatically for 'falsefloor@local.offline'."
-  echo "If self-signing with a custom AMO ID, set FALSEFLOOR_FIREFOX_ID."
+  echo "Firefox will be registered for '$CUSTOM_FF_ID'."
   echo "For Chrome / Brave / Edge, enter the 32-character Extension ID from chrome://extensions (optional)."
   read -r -p "Chrome/Brave/Edge Extension ID (optional): " CHROME_EXT_ID
 fi

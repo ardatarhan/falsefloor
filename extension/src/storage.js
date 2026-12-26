@@ -9,40 +9,20 @@ const LOCAL_STATE_KEY = 'nv_s';
 const LEGACY_META_KEY = 'nullvault_meta';
 const NATIVE_CHUNK_SIZE = 262144; // 256 KB raw (~349 KB base64) — safely under 1 MB native messaging limit
 
-// Storage protocol: v2 hosts speak transactions + revisions (CAS); v1 hosts are legacy.
-// We remember which backend actually holds the vault so a transient native failure can
-// never silently fork the vault into browser storage (and vice versa).
-const BACKEND_PIN_KEY = 'nv_backend'; // 'native' | 'local'
-let nativeProtocol = 0; // 0 = unknown, 1 = legacy, 2 = transactional
-let lastKnownRevision; // undefined = unknown; null = no vault; string = SHA-256 hex
-
-export class StorageConflictError extends Error {
-  constructor(message, revision) {
-    super(message);
-    this.name = 'StorageConflictError';
-    this.revision = revision ?? null;
-  }
-}
+const BACKEND_PIN_KEY = 'nv_backend';
+const CONFLICT = 'Vault changed in another session. Lock and reopen it before saving.';
 
 function newTransactionId() {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return crypto.randomUUID().replaceAll('-', '');
 }
 
-export function getLastKnownRevision() {
-  return lastKnownRevision;
+async function revisionOf(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function getPinnedBackend() {
-  const res = await api.storage.local.get([BACKEND_PIN_KEY]);
-  const v = res?.[BACKEND_PIN_KEY];
-  return v === 'native' || v === 'local' ? v : null;
-}
-
-export async function pinBackend(mode) {
-  if (mode !== 'native' && mode !== 'local') return;
-  await api.storage.local.set({ [BACKEND_PIN_KEY]: mode });
+async function pinnedBackend() {
+  return (await api.storage.local.get([BACKEND_PIN_KEY]))[BACKEND_PIN_KEY];
 }
 
 const DEFAULT_META = {
@@ -50,7 +30,6 @@ const DEFAULT_META = {
   maxFailedAttempts: 3,
   panicWipeRealVault: true,
   panicWipeBrowserData: true,
-  autoWipeOnStartup: true,
 };
 
 // Encode metadata with neutral opaque keys so inspecting browser storage never reveals keywords
@@ -60,7 +39,6 @@ function encodeOpaqueMeta(m) {
     l: Math.max(2, Math.min(10, Number(m.maxFailedAttempts) || 3)),
     w: m.panicWipeRealVault !== false ? 1 : 0,
     b: m.panicWipeBrowserData !== false ? 1 : 0,
-    u: m.autoWipeOnStartup !== false ? 1 : 0,
   };
 }
 
@@ -72,7 +50,6 @@ function decodeOpaqueMeta(raw) {
       maxFailedAttempts: Math.max(2, Math.min(10, Number(raw.l) || 3)),
       panicWipeRealVault: raw.w !== 0,
       panicWipeBrowserData: raw.b !== 0,
-      autoWipeOnStartup: raw.u !== 0,
     };
   }
   return { ...DEFAULT_META, ...raw };
@@ -82,303 +59,164 @@ async function sendNative(payload) {
   if (!api.runtime || typeof api.runtime.sendNativeMessage !== 'function') {
     throw new Error('nativeMessaging unavailable');
   }
+  if (typeof browser !== 'undefined') return api.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload);
   return new Promise((resolve, reject) => {
-    try {
-      const maybePromise = api.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (response) => {
-        const err = api.runtime.lastError;
-        if (err) {
-          reject(new Error(err.message || 'Native host error'));
-        } else {
-          resolve(response);
-        }
-      });
-      if (maybePromise && typeof maybePromise.then === 'function') {
-        maybePromise.then(resolve, reject);
-      }
-    } catch (e) {
-      reject(e);
-    }
+    api.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, response => {
+      const err = api.runtime.lastError;
+      if (err) reject(new Error(err.message));
+      else resolve(response);
+    });
   });
 }
 
-export async function getStorageStatus() {
-  const pinned = await getPinnedBackend();
-  try {
-    const res = await sendNative({ cmd: 'ping' });
-    if (res && res.ok) {
-      nativeProtocol = Number(res.storageProtocol) === 2 ? 2 : 1;
-      if (nativeProtocol === 2) {
-        lastKnownRevision = typeof res.revision === 'string' ? res.revision : null;
-      }
-      return {
-        mode: 'native',
-        vaultPath: res.vaultPath || '~/.nullvault/vault.bin',
-        platform: res.platform || 'unknown',
-        exists: Boolean(res.exists),
-        protocol: nativeProtocol,
-        warning:
-          nativeProtocol === 1
-            ? 'Native host is outdated (protocol v1). Update it for concurrent-write protection.'
-            : pinned === 'local'
-            ? 'Vault was previously stored in browser storage; native host is now available. Storage stays in browser until you export/import.'
-            : null,
-      };
-    }
-    if (res && res.ok === false && res.error) {
-      // Host reachable but vault unreadable (wrong size / IO error): surface, never mask as "no vault".
-      return {
-        mode: 'native',
-        vaultPath: res.vaultPath || '~/.nullvault/vault.bin',
-        platform: res.platform || 'unknown',
-        exists: false,
-        protocol: nativeProtocol || 2,
-        error: res.error,
-        warning: `Native vault error: ${res.error}`,
-      };
-    }
-  } catch {
-    // Native host not installed or not reachable
-  }
+function checked(res) {
+  if (!res?.ok) throw new Error(res?.error || 'Native host did not respond.');
+  return res;
+}
 
-  if (pinned === 'native') {
-    // The vault lives on disk but the host is unreachable: do NOT silently present
-    // browser storage as the vault — the UI must show the outage instead.
-    return {
-      mode: 'native',
-      vaultPath: '~/.nullvault/vault.bin',
-      platform: 'unknown',
-      exists: false,
-      protocol: 0,
-      error: 'Native host unreachable',
-      warning: 'Your vault is stored on disk but the native host is not responding. Restart the browser or reinstall the host.',
-    };
-  }
+async function readLocal() {
+  const data = await api.storage.local.get([LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY]);
+  const raw = data[LOCAL_CONTAINER_KEY] ?? data[LEGACY_CONTAINER_KEY];
+  const bytes = raw == null ? null : base64ToBytes(raw);
+  if (bytes && bytes.length !== CONTAINER_SIZE) throw new Error('Invalid browser vault. Refusing replacement.');
+  return {mode: 'local', bytes, revision: bytes ? await revisionOf(bytes) : null, protocol: 0};
+}
 
-  const local = await api.storage.local.get([LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY]);
-  const b64 = local[LOCAL_CONTAINER_KEY] || local[LEGACY_CONTAINER_KEY];
-  let validLocal = false;
-  if (b64) {
+async function readDisk(first) {
+  const protocol = 'revision' in first ? 2 : 1;
+  if (first.exists === false) {
+    if (protocol === 2 && first.revision !== null) throw new Error(CONFLICT);
+    return {mode: 'native', bytes: null, revision: null, protocol};
+  }
+  const bytes = new Uint8Array(CONTAINER_SIZE);
+  for (let offset = 0; offset < CONTAINER_SIZE; offset += NATIVE_CHUNK_SIZE) {
+    const part = offset === 0 ? first : checked(await sendNative({
+      cmd: 'read_chunk', offset, length: NATIVE_CHUNK_SIZE,
+    }));
+    if (!part.exists || part.offset !== offset || part.totalSize !== CONTAINER_SIZE ||
+        part.revision !== first.revision || !part.data) throw new Error(CONFLICT);
+    const chunk = base64ToBytes(part.data);
+    if (chunk.length !== NATIVE_CHUNK_SIZE) throw new Error('Incomplete vault read.');
+    bytes.set(chunk, offset);
+  }
+  const revision = await revisionOf(bytes);
+  if (protocol === 2 && revision !== first.revision) throw new Error(CONFLICT);
+  return {mode: 'native', bytes, revision, protocol};
+}
+
+// A v1 ping deletes in-progress files. Probe with a read instead, including on upgrade.
+export async function loadContainer(expected = null) {
+  const pin = await pinnedBackend();
+  const mode = expected?.mode || pin;
+  if (expected && pin && mode !== pin) throw new Error(CONFLICT);
+  let snapshot;
+  if (mode !== 'local') {
+    let first;
     try {
-      validLocal = base64ToBytes(b64).length === CONTAINER_SIZE;
-    } catch {
-      validLocal = false;
+      first = await sendNative({cmd: 'read_chunk', offset: 0, length: NATIVE_CHUNK_SIZE});
+    } catch (error) {
+      if (mode === 'native' || !/no such native application|not found|not installed|nativeMessaging unavailable|does not exist|not registered/i.test(error.message)) throw error;
+      snapshot = await readLocal();
+    }
+    if (!snapshot) {
+      snapshot = await readDisk(checked(first));
+      if (!pin && !expected && !snapshot.bytes) {
+        const local = await readLocal();
+        if (local.bytes) snapshot = local;
+      }
+    }
+  } else {
+    snapshot = await readLocal();
+  }
+  if (expected && (expected.revision !== snapshot.revision || expected.mode !== snapshot.mode)) {
+    throw new Error(CONFLICT);
+  }
+  if (!snapshot.bytes) {
+    const prior = await api.storage.local.get([LOCAL_STATE_KEY, LEGACY_META_KEY]);
+    if (pin || prior[LOCAL_STATE_KEY] || prior[LEGACY_META_KEY]) {
+      throw new Error('Stored vault is missing or unreadable. Check the host and vault path before continuing.');
     }
   }
+  if (!pin && snapshot.bytes) await api.storage.local.set({[BACKEND_PIN_KEY]: snapshot.mode});
+  return snapshot;
+}
+
+export async function getStorageStatus() {
+  const {mode, revision, protocol} = await loadContainer();
+  const native = mode === 'native';
   return {
-    mode: 'local',
-    vaultPath: 'Browser Storage',
-    platform: 'browser',
-    exists: validLocal,
+    mode, revision, protocol, exists: revision !== null,
+    vaultPath: native ? 'Local disk · vault.bin' : 'Browser Storage',
+    platform: native ? 'native' : 'browser',
+    warning: protocol === 1 ? 'Legacy host: use one browser at a time until the host is updated.' : null,
   };
 }
 
-async function readContainerFromNative() {
-  const first = await sendNative({ cmd: 'read_chunk', offset: 0, length: NATIVE_CHUNK_SIZE });
-  if (!first || !first.ok) {
-    throw new Error(first?.error || 'Native read failed');
-  }
-  if (!first.exists || !first.data) {
-    if (nativeProtocol === 2) lastKnownRevision = null;
-    return null;
-  }
-  const out = new Uint8Array(CONTAINER_SIZE);
-  const firstChunk = base64ToBytes(first.data);
-  out.set(firstChunk, 0);
-  for (let offset = firstChunk.length; offset < CONTAINER_SIZE; offset += NATIVE_CHUNK_SIZE) {
-    const res = await sendNative({
-      cmd: 'read_chunk',
-      offset,
-      length: Math.min(NATIVE_CHUNK_SIZE, CONTAINER_SIZE - offset),
-    });
-    if (!res || !res.ok || !res.data) {
-      throw new Error(res?.error || 'Chunk read failed');
-    }
-    out.set(base64ToBytes(res.data), offset);
-  }
-  if (nativeProtocol === 2 && typeof first.revision === 'string') {
-    lastKnownRevision = first.revision;
-  }
-  return out;
-}
-
-export async function loadContainer() {
-  const pinned = await getPinnedBackend();
-
-  // Try Native Host first using 256 KB chunked reads (never exceeds 1 MB limit)
-  if (pinned !== 'local') {
+export async function saveContainer(bytes, {base, shredPrevious = false, deviceKeyAction = null,
+  transactionId = newTransactionId(), requireNative = false} = {}) {
+  if (!base || bytes?.length !== CONTAINER_SIZE) throw new Error('Missing vault snapshot or invalid size.');
+  const {mode, protocol, revision: expectedRevision} = base;
+  const revision = await revisionOf(bytes);
+  if (mode === 'local') {
+    if (requireNative || deviceKeyAction) throw new Error('Disk storage required.');
+    await loadContainer(base);
+    await api.storage.local.set({[LOCAL_CONTAINER_KEY]: bytesToBase64(bytes), [BACKEND_PIN_KEY]: mode});
+    await api.storage.local.remove([LEGACY_CONTAINER_KEY]).catch(() => {});
+  } else if (mode === 'native') {
+    // v1 has no atomic CAS. Verify the baseline before upload and read back after commit.
+    if (protocol === 1) await loadContainer(base);
+    const tx = protocol === 2 ? {transactionId} : {};
     try {
-      const bytes = await readContainerFromNative();
-      if (pinned !== 'native') await pinBackend('native');
-      return { mode: 'native', bytes };
-    } catch (err) {
-      if (pinned === 'native') {
-        // Vault lives on disk: a read failure must surface, never fall back to a
-        // possibly stale browser copy (silent fork risk).
-        throw new Error(`Native vault unreadable: ${err?.message || err}`);
+      for (let offset = 0; offset < CONTAINER_SIZE; offset += NATIVE_CHUNK_SIZE) {
+        checked(await sendNative({cmd: 'write_chunk', ...tx, offset,
+          data: bytesToBase64(bytes.subarray(offset, offset + NATIVE_CHUNK_SIZE))}));
       }
-      // Backend not yet pinned (fresh install): fall through to browser storage.
+      const result = checked(await sendNative({cmd: 'write_commit', ...tx, expectedRevision,
+        shredFirst: shredPrevious, deviceKeyAction}));
+      if (protocol === 2 && result.revision !== revision) throw new Error(CONFLICT);
+    } catch (error) {
+      if (protocol === 2) await sendNative({cmd:'write_abort', ...tx}).catch(() => {});
+      throw error;
     }
+    if (protocol === 1) await loadContainer({mode, revision});
+    if (expectedRevision === null) await api.storage.local.set({[BACKEND_PIN_KEY]: mode});
+  } else {
+    throw new Error('Unknown storage backend.');
   }
-
-  const local = await api.storage.local.get([LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY]);
-  const b64 = local[LOCAL_CONTAINER_KEY] || local[LEGACY_CONTAINER_KEY];
-  if (!b64) {
-    return { mode: 'local', bytes: null };
-  }
-  const bytes = base64ToBytes(b64);
-  if (bytes.length !== CONTAINER_SIZE) {
-    return { mode: 'local', bytes: null };
-  }
-  return { mode: 'local', bytes };
+  return {mode, protocol, revision};
 }
 
-async function saveContainerNative(containerBytes, { shredPrevious, deviceKeyAction }) {
-  if (!nativeProtocol) {
-    // Resolve protocol before first write
-    const res = await sendNative({ cmd: 'ping' });
-    if (!res || (!res.ok && !res.error)) throw new Error('Native host unreachable');
-    nativeProtocol = Number(res.storageProtocol) === 2 ? 2 : 1;
-    if (nativeProtocol === 2 && typeof res.revision !== 'undefined') {
-      lastKnownRevision = typeof res.revision === 'string' ? res.revision : null;
-    }
+export async function destroyAllContainers(base) {
+  const current = await loadContainer(base);
+  if (!current.bytes) throw new Error('No vault to reset.');
+  const keys = [LOCAL_STATE_KEY, LEGACY_META_KEY, BACKEND_PIN_KEY];
+  if (current.mode === 'native') {
+    checked(await sendNative({cmd: 'shred_delete', expectedRevision: current.revision}));
+  } else {
+    keys.push(LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY);
   }
-
-  const txn = nativeProtocol === 2 ? newTransactionId() : null;
-
-  for (let offset = 0; offset < CONTAINER_SIZE; offset += NATIVE_CHUNK_SIZE) {
-    const slice = containerBytes.subarray(offset, Math.min(offset + NATIVE_CHUNK_SIZE, CONTAINER_SIZE));
-    const payload = { cmd: 'write_chunk', offset, data: bytesToBase64(slice) };
-    if (txn) payload.transactionId = txn;
-    const res = await sendNative(payload);
-    if (!res || !res.ok) {
-      if (txn) {
-        await sendNative({ cmd: 'write_abort', transactionId: txn }).catch(() => {});
-      }
-      throw new Error(res?.error || 'Chunk write failed');
-    }
-  }
-
-  const commitPayload = { cmd: 'write_commit', shredFirst: Boolean(shredPrevious) };
-  if (deviceKeyAction) commitPayload.deviceKeyAction = deviceKeyAction;
-  if (txn) {
-    commitPayload.transactionId = txn;
-    commitPayload.expectedRevision = lastKnownRevision === undefined ? null : lastKnownRevision;
-  }
-  const commit = await sendNative(commitPayload);
-  if (!commit || !commit.ok) {
-    if (txn) {
-      await sendNative({ cmd: 'write_abort', transactionId: txn }).catch(() => {});
-    }
-    if (txn && commit && typeof commit.revision !== 'undefined') {
-      throw new StorageConflictError(
-        commit?.error || 'Vault changed on disk (another browser saved first).',
-        commit.revision
-      );
-    }
-    throw new Error(commit?.error || 'Native commit failed');
-  }
-  if (txn && typeof commit.revision === 'string') {
-    lastKnownRevision = commit.revision;
-  }
-  return { mode: 'native', vaultPath: commit.vaultPath };
-}
-
-export async function saveContainer(
-  containerBytes,
-  { shredPrevious = false, deviceKeyAction = null, requireNative = false } = {}
-) {
-  if (!containerBytes || containerBytes.length !== CONTAINER_SIZE) {
-    throw new Error('Invalid container size');
-  }
-
-  const pinned = await getPinnedBackend();
-
-  if (pinned !== 'local') {
-    try {
-      const out = await saveContainerNative(containerBytes, { shredPrevious, deviceKeyAction });
-      if (pinned !== 'native') await pinBackend('native');
-      return out;
-    } catch (err) {
-      if (err instanceof StorageConflictError) throw err;
-      if (requireNative || pinned === 'native') {
-        // Vault lives on disk: NEVER divert a failed disk write into browser storage —
-        // that forks the vault. Surface the failure so the caller keeps data in RAM.
-        throw err;
-      }
-      // Backend not yet pinned (fresh install, host absent): browser storage is the backend.
-    }
-  }
-
-  await api.storage.local.set({ [LOCAL_CONTAINER_KEY]: bytesToBase64(containerBytes) });
-  await api.storage.local.remove([LEGACY_CONTAINER_KEY]).catch(() => {});
-  if (pinned !== 'local') await pinBackend('local');
-  return { mode: 'local' };
-}
-
-export async function destroyAllContainers() {
-  try {
-    const payload = { cmd: 'shred_delete' };
-    if (nativeProtocol === 2 && typeof lastKnownRevision === 'string') {
-      payload.expectedRevision = lastKnownRevision;
-    }
-    await sendNative(payload);
-  } catch {
-    // Ignore if native host not installed
-  }
-  lastKnownRevision = undefined;
-  await api.storage.local.remove([
-    LOCAL_CONTAINER_KEY,
-    LEGACY_CONTAINER_KEY,
-    LOCAL_STATE_KEY,
-    LEGACY_META_KEY,
-    BACKEND_PIN_KEY,
-  ]);
+  await api.storage.local.remove(keys);
 }
 
 export async function loadMeta() {
   const res = await api.storage.local.get([LOCAL_STATE_KEY, LEGACY_META_KEY]);
-  const localMeta = decodeOpaqueMeta(res[LOCAL_STATE_KEY] || res[LEGACY_META_KEY]) || { ...DEFAULT_META };
-
-  // Migrate away from legacy plaintext key name
-  if (res[LEGACY_META_KEY]) {
-    await api.storage.local.set({ [LOCAL_STATE_KEY]: encodeOpaqueMeta(localMeta) });
-    await api.storage.local.remove([LEGACY_META_KEY]).catch(() => {});
-  }
-
-  // Merge with Native Host disk state so clearing browser storage cannot bypass attempt limit
-  try {
-    const diskRes = await sendNative({ cmd: 'get_state' });
-    if (diskRes && diskRes.ok && diskRes.state) {
-      const diskMeta = decodeOpaqueMeta(diskRes.state);
-      if (diskMeta) {
-        return {
-          ...diskMeta,
-          failedAttempts: Math.max(localMeta.failedAttempts, diskMeta.failedAttempts),
-        };
-      }
-    }
-  } catch {
-    // Native host not installed
-  }
-
-  return localMeta;
+  const local = decodeOpaqueMeta(res[LOCAL_STATE_KEY] || res[LEGACY_META_KEY]) || {...DEFAULT_META};
+  if (await pinnedBackend() !== 'native') return local;
+  const disk = decodeOpaqueMeta(checked(await sendNative({cmd:'get_state'})).state);
+  return disk ? {...disk, failedAttempts: Math.max(local.failedAttempts, disk.failedAttempts)} : local;
 }
 
 export async function saveMeta(partial) {
-  const current = await loadMeta();
-  const next = { ...current, ...partial };
-  const opaque = encodeOpaqueMeta(next);
-  await api.storage.local.set({ [LOCAL_STATE_KEY]: opaque });
+  const next = {...await loadMeta(), ...partial};
+  const state = encodeOpaqueMeta(next);
+  if (await pinnedBackend() === 'native') checked(await sendNative({cmd:'set_state', state}));
+  await api.storage.local.set({[LOCAL_STATE_KEY]: state});
   await api.storage.local.remove([LEGACY_META_KEY]).catch(() => {});
-  try {
-    await sendNative({ cmd: 'set_state', state: opaque });
-  } catch {
-    // Native host not installed
-  }
   return next;
 }
 
 export async function getBiometricStatus() {
+  if (await pinnedBackend() !== 'native') return {available:false, enrolled:false};
   try {
     const res = await sendNative({ cmd: 'bio_status' });
     if (res && res.ok) {
@@ -407,50 +245,27 @@ export async function unlockWithBiometricAndDevice() {
 }
 
 export async function clearBiometric() {
-  try {
-    await sendNative({ cmd: 'bio_clear' });
-  } catch {
-    // Ignore
-  }
+  checked(await sendNative({cmd:'bio_clear'}));
 }
 
-export async function getDeviceBindStatus() {
-  try {
-    const res = await sendNative({ cmd: 'se_status' });
-    if (res && res.ok) {
-      return {
-        available: Boolean(res.available),
-        enabled: Boolean(res.enabled),
-      };
-    }
-  } catch {
-    // Not available
-  }
-  return { available: false, enabled: false };
+export async function getDeviceBindStatus(mode = null) {
+  if ((mode || await pinnedBackend()) !== 'native') return {available:false, enabled:false};
+  const result = checked(await sendNative({cmd:'se_status'}));
+  if (typeof result.enabled !== 'boolean') throw new Error('Cannot determine device binding.');
+  return {available: Boolean(result.available), enabled: result.enabled};
 }
 
 export async function prepareDeviceBind() {
-  return sendNative({ cmd: 'se_prepare' });
+  const transactionId = newTransactionId();
+  return {...await sendNative({cmd:'se_prepare', transactionId}), transactionId};
 }
 
-export async function abortDeviceBind() {
-  try {
-    await sendNative({ cmd: 'se_abort' });
-  } catch {
-    // Ignore
-  }
+export async function abortDeviceBind(transactionId) {
+  await sendNative({cmd:'se_abort', transactionId}).catch(() => {});
 }
 
 export async function deriveDeviceSecret() {
-  return sendNative({ cmd: 'se_derive' });
-}
-
-export async function clearDeviceBind() {
-  try {
-    await sendNative({ cmd: 'se_clear' });
-  } catch {
-    // Ignore
-  }
+  return sendNative({cmd:'se_derive'});
 }
 
 export async function getBrowserProcessInfo() {
@@ -465,12 +280,12 @@ export async function getBrowserProcessInfo() {
   return { pid: 0, browser: 'unknown' };
 }
 
-export async function armBrowserWatchdog({ wipeCookies = true, wipeHistory = true } = {}) {
+export async function armBrowserWatchdog() {
   try {
     const res = await sendNative({
       cmd: 'arm_watchdog',
-      wipeCookies: Boolean(wipeCookies),
-      wipeHistory: Boolean(wipeHistory),
+      wipeCookies: false,
+      wipeHistory: false,
     });
     if (res && res.ok) {
       return { ok: true, pid: Number(res.pid) || 0, browser: res.browser || 'unknown' };

@@ -21,6 +21,7 @@
   const EXCLUDE_CONTEXT_RE = /\b(credit\s*card|debit\s*card|billing|shipping|cvv|cvc)\b/i;
 
   function sendMsg(msg) {
+    if (typeof browser !== 'undefined') return browser.runtime.sendMessage(msg);
     return new Promise((resolve, reject) => {
       try {
         const p = extApi.runtime.sendMessage(msg, (res) => {

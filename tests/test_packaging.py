@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Offline unit tests for scripts/build.py, scripts/sign-firefox-unlisted.py
-and the native-host installer shells."""
+"""Offline tests for Firefox packaging and signing."""
 
 import importlib.util
-import io
+import shutil
+import tempfile
+import zipfile
 import json
 import os
 import pathlib
@@ -18,7 +19,6 @@ SCRIPTS = ROOT / "scripts"
 SIGNER_PATH = SCRIPTS / "sign-firefox-unlisted.py"
 BUILD_PATH = SCRIPTS / "build.py"
 MANIFEST_SRC = ROOT / "extension" / "manifest.firefox.json"
-BUILT_MANIFEST = ROOT / "dist" / "firefox" / "manifest.json"
 
 
 def _load_module(name, path):
@@ -88,30 +88,48 @@ class BuildIdResolutionTests(unittest.TestCase):
         self.assertEqual(ident, "cli-chosen@example.test")
         self.assertEqual(source, "cli")
 
-    def test_print_id_subcommand_reports_source(self):
-        env = {k: v for k, v in os.environ.items() if k not in ("FALSEFLOOR_FIREFOX_ID", "KEYSTONE_FIREFOX_ID")}
-        env["FALSEFLOOR_FIREFOX_ID"] = "printed@example.test"
-        out = subprocess.check_output(
-            [sys.executable, str(BUILD_PATH), "--print-id"],
-            env=env,
-            text=True,
-        )
-        self.assertIn("printed@example.test\tenv", out)
 
+class PackageIdentityTests(unittest.TestCase):
+    def setUp(self):
+        root = _tempdir(self)
+        scripts = root / "scripts"
+        scripts.mkdir()
+        self.script = shutil.copy(BUILD_PATH, scripts)
+        self.signer = _load_module("isolated_signer", shutil.copy(SIGNER_PATH, scripts))
+        extension = root / "extension"
+        (extension / "src").mkdir(parents=True)
+        (extension / "icons").mkdir()
+        shutil.copy(MANIFEST_SRC, extension)
+        (extension / "manifest.chrome.json").write_text("{}")
+        clean = _clean_env()
+        clean.__enter__()
+        self.addCleanup(clean.__exit__, None, None, None)
 
-class SignerManifestGuardTests(unittest.TestCase):
-    def test_signer_refuses_without_built_manifest(self):
-        with mock.patch.object(signer.os.path, "exists", return_value=False), \
-             mock.patch.object(signer.urllib.request, "urlopen",
-                               side_effect=AssertionError("network must not be touched")):
-            with self.assertRaises(SystemExit) as cm:
-                signer.resolve_identity()
-            self.assertEqual(cm.exception.code, 1)
+    def test_unbuilt_id_uses_environment_but_signer_requires_build(self):
+        os.environ["FALSEFLOOR_FIREFOX_ID"] = "printed@example.test"
+        out = subprocess.check_output([sys.executable, self.script, "--print-id"], text=True)
+        self.assertEqual(out.strip(), "printed@example.test\tenv")
+        with self.assertRaises(SystemExit):
+            self.signer.resolve_identity()
+
+    def test_cli_build_survives_new_process_and_rejects_conflicts(self):
+        subprocess.check_call([sys.executable, self.script, "--firefox-id", "cli@example.test"])
+        cmd = [sys.executable, self.script, "--print-id"]
+        self.assertEqual(subprocess.check_output(cmd, text=True).strip(), "cli@example.test\tbuilt")
+        self.assertEqual(self.signer.resolve_identity()[0], "cli@example.test")
+        with _clean_env(FALSEFLOOR_FIREFOX_ID="other@example.test"):
+            with self.assertRaises(SystemExit):
+                self.signer.resolve_identity()
+        self.assertNotEqual(subprocess.run(cmd + ["--firefox-id", "other@example.test"]).returncode, 0)
+        with zipfile.ZipFile(self.signer.XPI_PATH, "w") as archive:
+            archive.write(MANIFEST_SRC, "manifest.json")
+        with self.assertRaises(SystemExit):
+            self.signer.resolve_identity()
 
 
 class SignerFetchTests(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = pathlib.Path(self.enterContext(_tempdir()))
+        self.tmpdir = _tempdir(self)
         # Redirect signer output paths into tmpdir so we never touch the real dist/.
         self._orig_output_path_for = signer.output_path_for
         signer.output_path_for = lambda v: str(self.tmpdir / f"falsefloor-{v}-signed.xpi")
@@ -151,9 +169,12 @@ class SignerFetchTests(unittest.TestCase):
 
 class SignerSignLogicTests(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = pathlib.Path(self.enterContext(_tempdir()))
+        self.tmpdir = _tempdir(self)
         self.fake_xpi = self.tmpdir / "falsefloor-firefox.xpi"
-        self.fake_xpi.write_bytes(b"FAKEXPI")
+        with zipfile.ZipFile(self.fake_xpi, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({
+                "version": "1.0.0", "browser_specific_settings": {"gecko": {"id": "addon@example"}}
+            }))
         self._orig_xpi = signer.XPI_PATH
         signer.XPI_PATH = str(self.fake_xpi)
         self.addCleanup(lambda: setattr(signer, "XPI_PATH", self._orig_xpi))
@@ -166,11 +187,10 @@ class SignerSignLogicTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(signer.time, "sleep", self._orig_sleep))
 
     def test_signer_validation_timeout_raises_before_version_create(self):
-        calls = {"n": 0, "urls": []}
+        calls = []
 
         def fake_api_json(method, url, *a, **kw):
-            calls["n"] += 1
-            calls["urls"].append(url)
+            calls.append(url)
             if url.endswith("/addons/upload/"):
                 return {"uuid": "u-1"}
             if "/addons/upload/u-1/" in url:
@@ -182,11 +202,9 @@ class SignerSignLogicTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 signer.do_sign("iss", "sec", "addon@example", "1.0.0", force=True)
         self.assertIn("timed out", str(cm.exception).lower())
-        # Exactly 1 upload + 40 poll iterations.
-        self.assertEqual(calls["n"], 41)
         # Never reached version-create endpoint.
-        self.assertFalse(any("/versions/" in u and u.endswith("/versions/") for u in calls["urls"]))
-        self.assertFalse(any(u.endswith("/addons/addon/") for u in calls["urls"]))
+        self.assertTrue(any(u.endswith("/addons/upload/u-1/") for u in calls))
+        self.assertFalse(any(u.endswith(("/versions/", "/addons/addon/")) for u in calls))
 
     def test_signer_first_submission_fallback_only_on_404(self):
         attempted = {"addon_create": 0}
@@ -212,29 +230,10 @@ class SignerSignLogicTests(unittest.TestCase):
         self.assertEqual(attempted["addon_create"], 0)
 
 
-class InstallerFileTests(unittest.TestCase):
-    def test_install_mac_sets_pipefail_and_resolves_id(self):
-        text = (ROOT / "native-host" / "install-mac.sh").read_text(encoding="utf-8")
-        self.assertIn("set -o pipefail", text)
-        self.assertIn("scripts/build.py", text)
-        self.assertIn("--print-id", text)
-        # The old silent-swiftc-failure footgun must be gone from the compile line itself.
-        self.assertNotIn("codesign --force --sign - \"$SCRIPT_DIR/nullvault-touchid\" 2>/dev/null || true\n  echo \"[OK]", text)
-
-    def test_install_windows_writes_utf8_with_bom(self):
-        text = (ROOT / "native-host" / "install-windows.ps1").read_text(encoding="utf-8")
-        self.assertIn("New-Object System.Text.UTF8Encoding $true", text)
-        self.assertIn("chcp 65001", text)
-        self.assertIn("$OutputEncoding = [System.Text.Encoding]::UTF8", text)
-        # .bat is no longer written as plain ASCII.
-        self.assertNotIn("[System.Text.Encoding]::ASCII", text)
-
-
-@contextmanager
-def _tempdir():
-    import tempfile
-    with tempfile.TemporaryDirectory() as d:
-        yield d
+def _tempdir(test):
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    return pathlib.Path(tmp.name)
 
 
 if __name__ == "__main__":

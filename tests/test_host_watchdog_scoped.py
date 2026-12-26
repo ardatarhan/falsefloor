@@ -14,7 +14,6 @@ All tests run inside a ``tempfile.TemporaryDirectory``; real browser profiles
 and the real ``~/.nullvault`` are never consulted.
 """
 
-import base64
 import json
 import os
 import secrets
@@ -26,9 +25,10 @@ import tempfile
 import time
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST_PY = os.path.join(ROOT, "native-host", "nullvault_host.py")
-WATCHDOG_PY = os.path.join(ROOT, "native-host", "nullvault_watchdog.py")
+if __package__:
+    from .test_host_and_build import close_host, isolated_script
+else:
+    from test_host_and_build import close_host, isolated_script
 CONTAINER_SIZE = 2097152
 
 
@@ -47,7 +47,7 @@ class HostFixture:
         env["LOCALAPPDATA"] = home
         env.pop("PYTHONPATH", None)
         self.proc = subprocess.Popen(
-            [sys.executable, HOST_PY],
+            [sys.executable, "-I", isolated_script(home)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -64,14 +64,7 @@ class HostFixture:
         return json.loads(self.proc.stdout.read(length).decode("utf-8"))
 
     def close(self):
-        try:
-            self.proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
+        close_host(self.proc)
 
 
 # ---- Firefox profile scaffolding -------------------------------------------
@@ -140,7 +133,7 @@ def _spawn_watchdog(home, pid, token, token_path, extra_args=None, env=None):
     if env:
         base_env.update(env)
     cmd = [
-        sys.executable, WATCHDOG_PY,
+        sys.executable, isolated_script(home, "nullvault_watchdog.py"),
         "--pid", str(pid),
         "--browser", "firefox",
         "--token", token,
@@ -220,6 +213,7 @@ class ScopedWatchdogTests(unittest.TestCase):
                 finally:
                     if wd.poll() is None:
                         wd.kill()
+                        wd.wait()
 
                 # Profile databases are byte-for-byte untouched.
                 self.assertEqual(_cookie_count(cookies_db), before_cookies,
@@ -229,6 +223,7 @@ class ScopedWatchdogTests(unittest.TestCase):
             finally:
                 if fake.poll() is None:
                     fake.kill()
+                    fake.wait()
 
     def test_watchdog_requires_explicit_profile_match_when_multiple(self):
         with tempfile.TemporaryDirectory() as home:
@@ -264,6 +259,7 @@ class ScopedWatchdogTests(unittest.TestCase):
                 finally:
                     if wd.poll() is None:
                         wd.kill()
+                        wd.wait()
 
                 # Both profiles survived intact (nothing was opened for writes).
                 for db in (cookies_a, cookies_b):
@@ -275,6 +271,29 @@ class ScopedWatchdogTests(unittest.TestCase):
             finally:
                 if fake.poll() is None:
                     fake.kill()
+                    fake.wait()
+
+    def test_absent_match_and_symlink_never_select_unrelated_profile(self):
+        with tempfile.TemporaryDirectory() as home:
+            vault_dir = os.path.join(home, _vault_dir_name())
+            _prepare_vault(vault_dir)
+            root = os.path.join(home, "profiles")
+            cookie_db, _ = _make_ff_profile(os.path.join(root, "other"))
+            for name in ("missing", "linked"):
+                if name == "linked":
+                    os.symlink(os.path.join(root, "other"), os.path.join(root, name),
+                               target_is_directory=True)
+                with _spawn_fake_browser() as fake:
+                    path = os.path.join(vault_dir, f".watchdog.{fake.pid}.token")
+                    with open(path, "w") as f:
+                        f.write("token")
+                    fake.terminate()
+                    fake.wait(timeout=5)
+                    with _spawn_watchdog(home, fake.pid, "token", path, [
+                        "--profile-root", root, "--profile-match", name, "--wipe-cookies", "1",
+                    ]) as wd:
+                        self.assertEqual(wd.wait(timeout=10), 0)
+                self.assertEqual(_cookie_count(cookie_db), 1)
 
     def test_watchdog_wipes_single_explicit_profile_only(self):
         with tempfile.TemporaryDirectory() as home:
@@ -311,6 +330,7 @@ class ScopedWatchdogTests(unittest.TestCase):
                 finally:
                     if wd.poll() is None:
                         wd.kill()
+                        wd.wait()
 
                 # Target profile wiped.
                 self.assertEqual(_cookie_count(cookies_t), 0,
@@ -325,6 +345,7 @@ class ScopedWatchdogTests(unittest.TestCase):
             finally:
                 if fake.poll() is None:
                     fake.kill()
+                    fake.wait()
 
 
 if __name__ == "__main__":

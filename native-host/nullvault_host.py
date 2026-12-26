@@ -155,20 +155,11 @@ def disarm_watchdog(browser_pid=None):
             pass
 
 
-def arm_watchdog(profile_override=None, browser_override=None,
-                 profile_match=None, wipe_cookies=True, wipe_history=True):
-    """Arm a per-session watchdog that marks state closed on browser exit.
-
-    Without ``profile_override`` the spawned watchdog only waits for the
-    browser process to die and marks ``.state`` closed; no browser profile
-    SQLite file is ever touched. Supplying ``profile_override`` (plus an
-    explicit ``browser_override``) opts in to the historic cookie/history
-    scrub, scoped to that single profile directory. ``profile_match`` picks
-    one subdir when the override points at a multi-profile root.
-    """
+def arm_watchdog():
+    """Native messages may only arm a preserve-only watchdog."""
     info = detect_browser_parent()
     pid = info["pid"]
-    browser = browser_override or info["browser"]
+    browser = info["browser"]
     if pid <= 1 or not os.path.exists(WATCHDOG_PY) or os.path.islink(WATCHDOG_PY):
         return {"ok": False, "pid": pid, "browser": browser}
 
@@ -196,17 +187,6 @@ def arm_watchdog(profile_override=None, browser_override=None,
         "--token-path",
         token_path,
     ]
-    # Wipe arguments are only passed when the caller explicitly opted in with
-    # a profile directory. Plain arming becomes a pure "wait + mark closed"
-    # operation so browser cookies / history are never auto-wiped on quit.
-    if profile_override:
-        cmd += ["--profile-root", profile_override]
-        if profile_match:
-            cmd += ["--profile-match", profile_match]
-        cmd += [
-            "--wipe-cookies", "1" if wipe_cookies else "0",
-            "--wipe-history", "1" if wipe_history else "0",
-        ]
     popen_kwargs = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -277,13 +257,15 @@ def assert_not_symlink(path):
         raise ValueError(f"Refusing to operate on symlink: {path}")
 
 
-def get_vault_dir():
+def get_vault_dir(create=True):
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         vault_dir = os.path.join(base, "NullVault")
     else:
         vault_dir = os.path.join(os.path.expanduser("~"), ".nullvault")
     assert_not_symlink(vault_dir)
+    if not create:
+        return vault_dir
     os.makedirs(vault_dir, exist_ok=True)
     if sys.platform != "win32":
         try:
@@ -330,29 +312,28 @@ class MalformedDeviceKey(Exception):
     """.device_key exists on disk but its JSON is unreadable or missing fields."""
 
 
-def read_device_key_blob():
-    path = get_device_key_path()
-    if not os.path.exists(path):
+def read_device_key_blob(path=None):
+    try:
+        fd = open_secure(path or get_device_key_path(), os.O_RDONLY)
+    except FileNotFoundError:
         return None
-    fd = open_secure(path, os.O_RDONLY)
     with os.fdopen(fd, "rb") as f:
-        raw = f.read(8192)
+        raw = f.read(8193)
+    if len(raw) > 8192:
+        raise MalformedDeviceKey("Oversized device key")
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except Exception as exc:
         raise MalformedDeviceKey(str(exc))
-    if not (isinstance(parsed, dict) and parsed.get("seKeyB64") and parsed.get("peerPubB64")):
-        raise MalformedDeviceKey("Missing seKeyB64 / peerPubB64")
+    for field in ("seKeyB64", "peerPubB64"):
+        value = parsed.get(field) if isinstance(parsed, dict) else None
+        if not isinstance(value, str) or not value:
+            raise MalformedDeviceKey(f"Missing {field}")
+        try:
+            base64.b64decode(value, validate=True)
+        except ValueError as exc:
+            raise MalformedDeviceKey(f"Invalid {field}") from exc
     return raw
-
-
-def device_key_exists():
-    try:
-        return read_device_key_blob() is not None
-    except MalformedDeviceKey:
-        return False
-    except Exception:
-        return False
 
 
 def compute_revision(path):
@@ -362,21 +343,27 @@ def compute_revision(path):
     The caller (``ping`` / ``read_chunk`` / ``write_commit``) translates
     exceptions into ``{ok:false,error}`` responses.
     """
-    if not os.path.exists(path):
+    try:
+        fd = open_secure(path, os.O_RDONLY)
+    except FileNotFoundError:
         return None
-    if os.path.islink(path):
-        raise ValueError(f"Refusing to hash symlink: {path}")
-    size = os.path.getsize(path)
-    if size != CONTAINER_SIZE:
-        raise ValueError(f"Invalid container size: {size} != {CONTAINER_SIZE}")
-    h = hashlib.sha256()
-    fd = open_secure(path, os.O_RDONLY)
     with os.fdopen(fd, "rb") as f:
-        while True:
-            chunk = f.read(MAX_CHUNK_BYTES)
-            if not chunk:
-                break
-            h.update(chunk)
+        return _hash_open_vault(f, path)
+
+
+def _hash_open_vault(f, path):
+    initial = os.fstat(f.fileno())
+    if initial.st_size != CONTAINER_SIZE:
+        raise ValueError(f"Invalid container size: {initial.st_size} != {CONTAINER_SIZE}")
+    h = hashlib.sha256()
+    for _ in range(CONTAINER_SIZE // MAX_CHUNK_BYTES):
+        chunk = f.read(MAX_CHUNK_BYTES)
+        if len(chunk) != MAX_CHUNK_BYTES:
+            raise ValueError("Incomplete vault read")
+        h.update(chunk)
+    final = os.stat(path)
+    if not os.path.samestat(initial, final) or initial.st_mtime_ns != final.st_mtime_ns:
+        raise ValueError("Vault changed during read")
     return h.hexdigest()
 
 
@@ -396,7 +383,7 @@ def shred_file_in_place(path):
         return
     try:
         size = os.path.getsize(path)
-        if size <= 0:
+        if size <= 0 or os.stat(path).st_nlink != 1:
             return
         fd = open_secure(path, os.O_RDWR)
         with os.fdopen(fd, "r+b") as f:
@@ -448,22 +435,61 @@ def _revision_response(vault_path):
         return None, {"ok": False, "error": f"Vault unreadable: {exc}"}
 
 
+def _key_digest(path):
+    blob = read_device_key_blob(path)
+    return hashlib.sha256(blob).hexdigest() if blob else None
+
+
+def _finish_pending(vault_dir, vault_path):
+    """The atomic vault rename decides which key must be active after a crash."""
+    journal = os.path.join(vault_dir, ".pending")
+    try:
+        fd = open_secure(journal, os.O_RDONLY)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as f:
+        record = json.load(f)
+    txid = record["txid"]
+    action = record["action"]
+    if (not txn.is_valid_txid(txid) or action not in (None, "commit", "clear")
+            or not record["after"] or record["after"] == record["before"]):
+        raise ValueError("Invalid pending vault operation")
+    current = compute_revision(vault_path)
+    retired = os.path.join(vault_dir, ".retired")
+    assert_not_symlink(retired)
+    if current == record["after"]:
+        txn.sync_dir(vault_dir)
+        key = get_device_key_path()
+        if action == "commit":
+            staged = txn.txn_device_key_staged(vault_dir, txid)
+            digest = record["key_digest"]
+            if digest and _key_digest(staged) == digest:
+                os.replace(staged, key)
+            elif not digest or _key_digest(key) != digest:
+                raise ValueError("Cannot recover matching device key")
+        elif action == "clear":
+            shred_and_remove(key)
+            if os.path.lexists(key):
+                raise OSError("Could not clear device key")
+        if record.get("panic"):
+            shred_and_remove(retired)
+            clear_biometrics_silent()
+            disarm_watchdog()
+    elif current == record["before"]:
+        # Rename did not land. Never shred this extra link to the live vault.
+        if record.get("panic") and os.path.lexists(retired):
+            os.unlink(retired)
+    else:
+        raise ValueError("Vault changed during pending key operation")
+    txn.sync_dir(vault_dir)
+    os.unlink(journal)
+    txn.sync_dir(vault_dir)
+
+
 def handle_request(req):
     cmd = req.get("cmd")
-    vault_path = get_vault_path()
-    vault_dir = os.path.dirname(vault_path)
-    state_path = get_state_path()
-    device_key_path = get_device_key_path()
-    device_key_staged = get_device_key_staged_path()
-
-    # Reap dead-owner transaction records on every request so stale temp files
-    # never pile up. Only txns whose owning PID is gone AND older than 1h go.
-    try:
-        txn.reap_stale_txns(vault_dir, shred_file_in_place)
-    except Exception:
-        pass
-
     if cmd == "ping":
+        vault_path = os.path.join(get_vault_dir(create=False), "vault.bin")
         # Observational: never delete staged uploads or device keys here.
         rev, err = _revision_response(vault_path)
         if err:
@@ -478,6 +504,19 @@ def handle_request(req):
             "containerSize": CONTAINER_SIZE,
             "chunkSize": MAX_CHUNK_BYTES,
         }
+
+    vault_dir = get_vault_dir()
+    with txn.locked_vault_dir(vault_dir):
+        vault_path = get_vault_path()
+        _finish_pending(vault_dir, vault_path)
+        return _handle_locked(req, vault_dir, vault_path)
+
+
+def _handle_locked(req, vault_dir, vault_path):
+    cmd = req.get("cmd")
+    state_path = get_state_path()
+    device_key_path = get_device_key_path()
+    device_key_staged = get_device_key_staged_path()
 
     if cmd == "get_state":
         if not os.path.exists(state_path):
@@ -513,19 +552,21 @@ def handle_request(req):
         return {"ok": True}
 
     if cmd == "read_chunk":
-        rev, err = _revision_response(vault_path)
-        if err:
-            return err
-        if rev is None:
-            return {"ok": True, "exists": False, "data": None, "revision": None}
-        offset = int(req.get("offset", 0))
-        length = min(int(req.get("length", MAX_CHUNK_BYTES)), MAX_CHUNK_BYTES)
-        if offset < 0 or offset >= CONTAINER_SIZE or length <= 0:
+        offset = req.get("offset", 0)
+        length = req.get("length", MAX_CHUNK_BYTES)
+        if (type(offset) is not int or type(length) is not int or offset < 0
+                or not 0 < length <= MAX_CHUNK_BYTES or offset + length > CONTAINER_SIZE):
             return {"ok": False, "error": "Invalid chunk range"}
-        fd = open_secure(vault_path, os.O_RDONLY)
+        try:
+            fd = open_secure(vault_path, os.O_RDONLY)
+        except FileNotFoundError:
+            return {"ok": True, "exists": False, "data": None, "revision": None}
         with os.fdopen(fd, "rb") as f:
+            rev = _hash_open_vault(f, vault_path)
             f.seek(offset)
             chunk = f.read(length)
+            if len(chunk) != length:
+                raise ValueError("Incomplete vault read")
         return {
             "ok": True,
             "exists": True,
@@ -539,31 +580,28 @@ def handle_request(req):
         txid, err = _require_txid(req)
         if err:
             return err
-        offset = int(req.get("offset", 0))
-        b64 = req.get("data")
-        if not b64:
-            return {"ok": False, "error": "Missing chunk data"}
-        raw = base64.b64decode(b64)
-        if offset < 0 or offset + len(raw) > CONTAINER_SIZE:
-            return {"ok": False, "error": "Chunk exceeds container size"}
-        tx_part = txn.txn_vault_part(vault_dir, txid)
+        offset = req.get("offset")
+        raw = base64.b64decode(req.get("data", ""), validate=True)
+        if (type(offset) is not int or offset < 0 or not 0 < len(raw) <= MAX_CHUNK_BYTES
+                or offset + len(raw) > CONTAINER_SIZE):
+            return {"ok": False, "error": "Invalid chunk range"}
         if offset == 0:
-            fd = open_secure(tx_part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(raw)
-            txn.write_txn_state(vault_dir, txid, {
-                "pid": os.getpid(),
-                "started_at": int(time.time()),
-                "last_chunk_at": int(time.time()),
-            })
-        else:
-            if not os.path.exists(tx_part):
-                return {"ok": False, "error": "Missing initial chunk for transaction"}
-            fd = open_secure(tx_part, os.O_RDWR)
-            with os.fdopen(fd, "r+b") as f:
-                f.seek(offset)
-                f.write(raw)
-            txn.touch_txn_state(vault_dir, txid)
+            txn.reap_stale_txns(vault_dir, shred_file_in_place)
+        tx_part = txn.txn_vault_part(vault_dir, txid)
+        rec = txn.load_txn_state(vault_dir, txid) or {}
+        if offset != rec.get("written", 0):
+            return {"ok": False, "error": "Noncontiguous chunk"}
+        flags = os.O_WRONLY | (os.O_CREAT | os.O_EXCL if offset == 0 else os.O_APPEND)
+        fd = open_secure(tx_part, flags)
+        with os.fdopen(fd, "wb") as f:
+            stat = os.fstat(fd)
+            if stat.st_size != offset or stat.st_nlink != 1:
+                return {"ok": False, "error": "Staged container changed"}
+            f.write(raw)
+        now = int(time.time())
+        rec.setdefault("started_at", now)
+        rec.update(pid=os.getpid(), last_chunk_at=now, written=offset + len(raw))
+        txn.write_txn_state(vault_dir, txid, rec)
         return {"ok": True, "written": len(raw), "transactionId": txid}
 
     if cmd == "write_commit":
@@ -572,91 +610,51 @@ def handle_request(req):
             return err
         tx_part = txn.txn_vault_part(vault_dir, txid)
         tx_dk_staged = txn.txn_device_key_staged(vault_dir, txid)
-        expected_revision = req.get("expectedRevision", "__missing__")
-        device_key_action = req.get("deviceKeyAction")
-
-        if not os.path.exists(tx_part):
-            return {"ok": False, "error": "No staged container for transaction"}
-        staged_size = os.path.getsize(tx_part)
-        if staged_size != CONTAINER_SIZE:
+        if "expectedRevision" not in req:
+            return {"ok": False, "error": "Missing expectedRevision"}
+        current = compute_revision(vault_path)
+        if current != req["expectedRevision"]:
             txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
-            return {
-                "ok": False,
-                "error": f"Invalid container size: {staged_size} != {CONTAINER_SIZE}",
-            }
+            return {"ok": False, "error": "Stale revision", "revision": current}
 
-        if device_key_action == "commit":
-            if not os.path.exists(tx_dk_staged) or os.path.islink(tx_dk_staged):
-                txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
-                return {"ok": False, "error": "Staged device key not found."}
+        rec = txn.load_txn_state(vault_dir, txid) or {}
+        if rec.get("written") != CONTAINER_SIZE:
+            return {"ok": False, "error": "Incomplete staged container"}
+        action = req.get("deviceKeyAction")
+        if action == "keep":
+            action = None
+        digest = rec.get("key_digest")
+        if action == "commit":
+            if not digest or _key_digest(tx_dk_staged) != digest:
+                return {"ok": False, "error": "Missing or mismatched staged device key"}
+        elif action not in (None, "clear") or digest or os.path.lexists(tx_dk_staged):
+            return {"ok": False, "error": "Invalid device key action for transaction"}
 
-        with txn.locked_vault_dir(vault_dir):
-            # Re-read inside the lock so a concurrent commit that landed first
-            # is caught by the expectedRevision check instead of overwritten.
-            try:
-                current_rev = compute_revision(vault_path)
-            except Exception as exc:
-                txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
-                return {"ok": False, "error": f"Vault unreadable: {exc}"}
-            if expected_revision != "__missing__" and expected_revision != current_rev:
-                txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
-                return {
-                    "ok": False,
-                    "error": "Stale revision",
-                    "revision": current_rev,
-                }
-
-            if req.get("shredFirst") and os.path.exists(vault_path):
-                shred_file_in_place(vault_path)
-                clear_biometrics_silent()
-                disarm_watchdog()
-
-            fd = open_secure(tx_part, os.O_RDWR)
-            with os.fdopen(fd, "r+b") as f:
-                f.flush()
-                os.fsync(f.fileno())
-            if sys.platform != "win32":
-                try:
-                    os.chmod(tx_part, 0o600)
-                except OSError:
-                    pass
-
-            if device_key_action == "commit":
-                dk_fd = open_secure(tx_dk_staged, os.O_RDWR)
-                with os.fdopen(dk_fd, "r+b") as f:
-                    f.flush()
-                    os.fsync(f.fileno())
-                if sys.platform != "win32":
-                    try:
-                        os.chmod(tx_dk_staged, 0o600)
-                    except OSError:
-                        pass
-                os.replace(tx_dk_staged, device_key_path)
-
-            os.replace(tx_part, vault_path)
-
-            if device_key_action == "clear":
-                shred_and_remove(device_key_path)
-                shred_and_remove(device_key_staged)
-                shred_and_remove(tx_dk_staged)
-
-            # Drop txn record (artifacts already consumed by os.replace).
-            try:
-                os.remove(txn.txn_state_path(vault_dir, txid))
-            except OSError:
-                pass
-
-            try:
-                new_rev = compute_revision(vault_path)
-            except Exception:
-                new_rev = None
-
-        return {
-            "ok": True,
-            "vaultPath": vault_path,
-            "revision": new_rev,
-            "transactionId": txid,
-        }
+        with os.fdopen(open_secure(tx_part, os.O_RDWR), "r+b") as f:
+            if os.fstat(f.fileno()).st_nlink != 1:
+                raise ValueError("Invalid staged container")
+            os.fsync(f.fileno())
+        new_rev = compute_revision(tx_part)
+        panic = bool(req.get("shredFirst") and current)
+        if action or panic:
+            if new_rev == current:
+                return {"ok": False, "error": "Key or panic operation requires a new container"}
+            if panic and os.path.lexists(os.path.join(vault_dir, ".retired")):
+                raise ValueError("Unresolved retired vault")
+            txn.write_record(os.path.join(vault_dir, ".pending"), {
+                "txid": txid, "before": current, "after": new_rev, "action": action,
+                "key_digest": digest, "panic": panic,
+            })
+            txn.sync_dir(vault_dir)
+            if panic:
+                os.link(vault_path, os.path.join(vault_dir, ".retired"))
+        os.replace(tx_part, vault_path)
+        if action or panic:
+            _finish_pending(vault_dir, vault_path)
+        else:
+            txn.sync_dir(vault_dir)
+        txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
+        return {"ok": True, "vaultPath": vault_path, "revision": new_rev, "transactionId": txid}
 
     if cmd == "write_abort":
         txid, err = _require_txid(req)
@@ -666,54 +664,20 @@ def handle_request(req):
         return {"ok": True, "transactionId": txid}
 
     if cmd == "shred_delete":
-        with txn.locked_vault_dir(vault_dir):
-            try:
-                current_rev = compute_revision(vault_path)
-            except Exception:
-                current_rev = None
-            expected = req.get("expectedRevision", "__missing__")
-            if expected != "__missing__" and expected != current_rev:
-                return {
-                    "ok": False,
-                    "error": "Stale revision",
-                    "revision": current_rev,
-                }
-            clear_biometrics_silent()
-            disarm_watchdog()
-            paths = [
-                vault_path,
-                state_path,
-                state_path + ".tmp",
-                device_key_path,
-                device_key_staged,
-            ]
-            for p in paths:
-                shred_and_remove(p)
-            # Sweep any lingering transaction-scoped temp files from prior
-            # concurrent writers so panic really leaves nothing behind.
-            try:
-                for name in os.listdir(vault_dir):
-                    full = os.path.join(vault_dir, name)
-                    if os.path.islink(full):
-                        continue
-                    if name.startswith("vault.bin.tx-") and name.endswith(".part"):
-                        shred_and_remove(full)
-                    elif name.startswith(".device_key.tx-") and name.endswith(".staged"):
-                        shred_and_remove(full)
-                    elif name.startswith(".watchdog.") and name.endswith(".token"):
-                        try:
-                            os.remove(full)
-                        except OSError:
-                            pass
-                txn_dir = os.path.join(vault_dir, txn.TXN_DIR_NAME)
-                if os.path.isdir(txn_dir) and not os.path.islink(txn_dir):
-                    for name in os.listdir(txn_dir):
-                        try:
-                            os.remove(os.path.join(txn_dir, name))
-                        except OSError:
-                            pass
-            except OSError:
-                pass
+        current = compute_revision(vault_path)
+        if "expectedRevision" not in req or req["expectedRevision"] != current:
+            return {"ok": False, "error": "Stale revision", "revision": current}
+        shred_and_remove(vault_path)
+        if os.path.lexists(vault_path):
+            raise OSError("Could not remove vault")
+        clear_biometrics_silent()
+        disarm_watchdog()
+        for path in (state_path, state_path + ".tmp", device_key_path, device_key_staged):
+            shred_and_remove(path)
+        for name in os.listdir(txn.get_txn_dir(vault_dir)):
+            if name.endswith(".json") and txn.is_valid_txid(name[:-5]):
+                txn.remove_txn_artifacts(vault_dir, name[:-5], shred_file_in_place)
+        txn.sync_dir(vault_dir)
         return {"ok": True, "revision": None}
 
     if cmd == "browser_info":
@@ -721,13 +685,7 @@ def handle_request(req):
         return {"ok": True, **info}
 
     if cmd == "arm_watchdog":
-        return arm_watchdog(
-            profile_override=req.get("profileOverride"),
-            browser_override=req.get("browserOverride"),
-            profile_match=req.get("profileMatch"),
-            wipe_cookies=bool(req.get("wipeCookies", True)),
-            wipe_history=bool(req.get("wipeHistory", True)),
-        )
+        return arm_watchdog()
 
     if cmd == "disarm_watchdog":
         disarm_watchdog(req.get("browserPid"))
@@ -787,6 +745,8 @@ def handle_request(req):
         txid, err = _require_txid(req)
         if err:
             return err
+        if txn.load_txn_state(vault_dir, txid) is not None:
+            return {"ok": False, "error": "Transaction already started"}
         res = run_touchid(["se-create"], timeout=90)
         if not res.get("ok") or not res.get("secret") or not isinstance(res.get("blob"), dict):
             return {
@@ -797,7 +757,7 @@ def handle_request(req):
             }
         tx_dk_staged = txn.txn_device_key_staged(vault_dir, txid)
         blob_bytes = json.dumps(res["blob"], separators=(",", ":")).encode("utf-8")
-        fd = open_secure(tx_dk_staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = open_secure(tx_dk_staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(blob_bytes)
             f.flush()
@@ -807,11 +767,8 @@ def handle_request(req):
                 os.chmod(tx_dk_staged, 0o600)
             except OSError:
                 pass
-        rec = txn.load_txn_state(vault_dir, txid) or {
-            "pid": os.getpid(),
-            "started_at": int(time.time()),
-        }
-        rec["device_key_action"] = "prepared"
+        rec = {"pid": os.getpid(), "started_at": int(time.time())}
+        rec["key_digest"] = _key_digest(tx_dk_staged)
         rec["last_chunk_at"] = int(time.time())
         txn.write_txn_state(vault_dir, txid, rec)
         return {"ok": True, "secret": res["secret"], "transactionId": txid}
@@ -820,12 +777,7 @@ def handle_request(req):
         txid, err = _require_txid(req)
         if err:
             return err
-        tx_dk_staged = txn.txn_device_key_staged(vault_dir, txid)
-        shred_and_remove(tx_dk_staged)
-        try:
-            os.remove(txn.txn_state_path(vault_dir, txid))
-        except OSError:
-            pass
+        txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
         return {"ok": True, "transactionId": txid}
 
     if cmd == "se_derive":
@@ -838,9 +790,7 @@ def handle_request(req):
         return run_touchid(["se-derive"], stdin_bytes=raw_blob, timeout=90)
 
     if cmd == "se_clear":
-        shred_and_remove(device_key_path)
-        shred_and_remove(device_key_staged)
-        return {"ok": True}
+        return {"ok": False, "error": "Clear the device key via write_commit"}
 
     if cmd == "scan_qr":
         b64 = req.get("imageB64")

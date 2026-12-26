@@ -10,6 +10,20 @@
 <body>
   <div id="app">
 
+    <section id="view-error" class="view hidden">
+      <div class="lock-stage">
+        <h1>Vault unavailable</h1>
+        <p id="status-error" role="alert" class="inline-error"></p>
+        <button id="btn-status-retry" class="btn btn-primary">Retry</button>
+      </div>
+    </section>
+    <section id="view-restore" class="view hidden">
+      <div class="lock-stage">
+        <h1>Restore vault</h1>
+        <p>Choose an encrypted .vault backup to load.</p>
+        <button id="btn-restore-file" class="btn btn-primary">Choose backup</button>
+      </div>
+    </section>
     <!-- ============ SETUP ============ -->
     <section id="view-setup" class="view hidden">
       <div class="setup-head">
@@ -145,7 +159,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
-        <button id="btn-ghost-toggle" class="icon-btn ghost-btn" title="Ghost Tab (Zero-Trace Burner Mode)">
+        <button id="btn-ghost-toggle" class="icon-btn ghost-btn" title="Open a private copy; keep the original tab">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M5 19.5V11a7 7 0 0 1 14 0v8.5l-2.3-1.8-2.3 1.8L12 17.7l-2.4 1.8-2.3-1.8L5 19.5z"/>
             <circle cx="9.5" cy="11" r="1" fill="currentColor" stroke="none"/>
@@ -166,7 +180,7 @@
       <div id="more-menu" class="popover hidden" role="menu">
         <button id="btn-menu-new-ghost" class="menu-item" role="menuitem">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5V11a7 7 0 0 1 14 0v8.5l-2.3-1.8-2.3 1.8L12 17.7l-2.4 1.8-2.3-1.8L5 19.5z"/><circle cx="9.5" cy="11" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="11" r="1" fill="currentColor" stroke="none"/></svg>
-          New Ghost Tab
+          New Ghost Tab (private window)
         </button>
         <button id="btn-menu-import" class="menu-item" role="menuitem">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -185,9 +199,9 @@
       <div id="ghost-banner" class="ghost-banner hidden">
         <div class="ghost-banner-info">
           <span class="ghost-dot"></span>
-          <span id="ghost-banner-text">Ghost Tab active · zero trace on close</span>
+          <span id="ghost-banner-text">Private Ghost Tab</span>
         </div>
-        <button type="button" id="btn-ghost-burn" class="btn btn-sm ghost-burn-btn">Burn</button>
+        <button type="button" id="btn-ghost-burn" class="btn btn-sm ghost-burn-btn">Close</button>
       </div>
 
       <main class="tab-content">
@@ -263,7 +277,7 @@
             <div class="row">
               <div class="row-text">
                 <div class="row-title">Automatic session sync</div>
-                <div class="row-desc">Sessions encrypt live and wipe from browser on lock</div>
+                <div class="row-desc">On lock, remove only cookies backed up to the vault</div>
               </div>
               <label class="switch"><input id="toggle-cookie-vault" type="checkbox" checked /><span class="slider"></span></label>
             </div>
@@ -284,7 +298,7 @@
             </button>
             <button id="btn-absorb-cookies" class="tool-btn" title="Capture into vault and clear from browser">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V8M7 13l5-5 5 5M5 4h14"/></svg>
-              Pull &amp; wipe
+              Pull &amp; remove
             </button>
           </div>
 
@@ -312,7 +326,7 @@
             <div class="row">
               <div class="row-text">
                 <div class="row-title">Automatic history sync</div>
-                <div class="row-desc">Visits encrypt live and clear from browser on lock</div>
+                <div class="row-desc">On lock, remove only history backed up to the vault</div>
               </div>
               <label class="switch"><input id="toggle-history-vault" type="checkbox" checked /><span class="slider"></span></label>
             </div>
@@ -331,9 +345,9 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M7 11l5 5 5-5M5 20h14"/></svg>
               Restore
             </button>
-            <button id="btn-absorb-history" class="tool-btn" title="Capture into vault and wipe browser history">
+            <button id="btn-absorb-history" class="tool-btn" title="Back up history and remove saved visits from the browser">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V8M7 13l5-5 5 5M5 4h14"/></svg>
-              Pull &amp; wipe
+              Pull &amp; remove
             </button>
             <button id="btn-clear-vault-history" class="tool-btn tool-danger" title="Delete vaulted history">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
@@ -429,11 +443,11 @@
               <label class="switch"><input id="set-auto-login-prompt" type="checkbox" checked /><span class="slider"></span></label>
             </div>
             <div class="row">
-              <div class="row-text"><div class="row-title">Lock on sleep &amp; screen lock</div><div class="row-desc">Save, wipe browser data, and lock when device sleeps or locks</div></div>
+              <div class="row-text"><div class="row-title">Lock on sleep &amp; screen lock</div><div class="row-desc">Sync and lock when the device sleeps or locks</div></div>
               <label class="switch"><input id="set-lock-on-sleep" type="checkbox" checked /><span class="slider"></span></label>
             </div>
             <div class="row">
-              <div class="row-text"><div class="row-title">Inactivity auto-lock</div><div class="row-desc">Save, wipe history &amp; cookies, and lock when browser is idle</div></div>
+              <div class="row-text"><div class="row-title">Inactivity auto-lock</div><div class="row-desc">Sync and lock when the browser is idle</div></div>
               <select id="set-autolock" data-cselect>
                 <option value="0">Until browser closes</option>
                 <option value="5">5 minutes</option>

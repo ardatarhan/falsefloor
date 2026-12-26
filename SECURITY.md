@@ -2,7 +2,9 @@
 
 ## Supported Versions
 
-Only the latest minor release (`1.6.x`) receives security fixes.
+Only the latest minor release (`1.10.x`) receives security fixes.
+
+Version 1.10.1 checks disk revisions atomically with the v2 host. Legacy hosts support only one writer at a time. Never use setup as a recovery tool. Restore requires a valid master password and, for bound backups, the matching device key. The browser does not provide atomic compare-and-delete for cookies or history. Normal lock cleanup is best effort, and a crash can leave browser data intact. Ghost tabs use browser private windows, not isolated profiles or forensic erasure.
 
 ---
 

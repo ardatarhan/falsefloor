@@ -2,6 +2,12 @@
 
 All notable changes to Falsefloor are documented in this file.
 
+## [1.10.1] - 2026-12-27
+
+- Preserve browser data after interrupted sync. Limit automatic cleanup to saved records and move Ghost tabs into private windows.
+- Reject stale edits and invalid restores. Keep the existing storage backend and support legacy hosts alongside transactional v2 writes.
+- Use the built Firefox extension ID for signing and native host registration.
+
 ## [1.10.0] - 2026-12-20
 
 ### Added

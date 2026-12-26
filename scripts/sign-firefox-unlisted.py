@@ -16,6 +16,8 @@ import argparse
 import base64
 import hashlib
 import hmac
+import io
+import zipfile
 import json
 import os
 import secrets
@@ -49,7 +51,6 @@ def resolve_identity():
     try:
         out = subprocess.check_output(
             [sys.executable, BUILD_SCRIPT, "--print-id"],
-            stderr=subprocess.PIPE,
             text=True,
         )
         guid = out.strip().split("\t", 1)[0]
@@ -58,6 +59,8 @@ def resolve_identity():
         sys.exit(1)
     with open(BUILT_MANIFEST_FF, "r", encoding="utf-8") as mf:
         data = json.load(mf)
+    if guid != data["browser_specific_settings"]["gecko"]["id"]:
+        sys.exit("Firefox ID changed during signing; rebuild first.")
     return guid, data["version"]
 
 
@@ -161,6 +164,11 @@ def do_sign(issuer, secret, addon_guid, addon_version, force):
 
     with open(XPI_PATH, "rb") as f:
         xpi_bytes = f.read()
+
+    with zipfile.ZipFile(io.BytesIO(xpi_bytes)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    if (manifest["browser_specific_settings"]["gecko"]["id"], manifest["version"]) != (addon_guid, addon_version):
+        sys.exit("Firefox XPI identity changed; rebuild before signing.")
 
     print("[1/4] Uploading XPI to Mozilla Unlisted signing service...")
     body, ctype = build_multipart(

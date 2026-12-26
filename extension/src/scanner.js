@@ -24,6 +24,7 @@ if (typeof BarcodeDetector !== 'undefined') {
 }
 
 function sendMsg(msg) {
+  if (typeof browser !== 'undefined') return browser.runtime.sendMessage(msg);
   return new Promise((resolve, reject) => {
     try {
       const p = api.runtime.sendMessage(msg, (res) => {

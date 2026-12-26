@@ -39,6 +39,12 @@ jobs:
           codesign --force --sign - native-host/nullvault-touchid
           ./native-host/nullvault-touchid se-check
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test storage and extension message handling
+        run: node --test tests/runtime.test.mjs
+
       - name: Run build, manifest CSP, Native Host & watchdog tests
         env:
           CI: "true"

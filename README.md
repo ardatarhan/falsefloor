@@ -24,10 +24,9 @@
   - **Optional macOS Apple Silicon Secure Enclave Device Binding:** Binds both slots of `vault.bin` to a hardware-protected P-256 key requiring Touch ID or macOS login password (`.userPresence`) on every unlock. A copied `vault.bin` cannot be opened or brute-forced on another machine.
 - **Browser Session & History Vault:**
   - Real-time synchronization of browser cookies (supporting Firefox Total Cookie Protection `partitionKey` & Multi-Account Containers) and browsing history (up to 2,000 entries).
-  - Automatic restore on unlock and clean wipe on lock.
-  - **Sleep, Screen-Lock & Inactivity Auto-Lock:** Automatically locks on OS screen lock, sleep/wake, or 30 minutes of browser inactivity (configurable in Settings), atomically saving the encrypted vault before wiping browser cookies, history, downloads, form data, and cache.
-  - **Ghost Tab (Zero-Trace Burner Mode):** Mark any tab (or open a dedicated Ghost Tab) so its cookies, history, favicons, and login prompts are never saved to `vault.bin` and are automatically burned from the browser (`cookies`, `history`, `localStorage`, `indexedDB`, `cache`, `serviceWorkers`) the instant the tab closes.
-  - **OS-Level Smart Browser-Exit Watchdog:** Tracks the browser's main OS process PID (`ps` on macOS/Linux, Toolhelp32/`WaitForSingleObject` on Windows) so MV3 background unloads never prematurely lock your session, while quitting the browser (`Cmd+Q` / force-quit) cleanly wipes browser cookies and unbookmarked history SQLite records.
+  - Unlock restores missing cookies without overwriting active ones. On lock, enabled sync features remove only matching records after an encrypted save. Changed cookies, repeated visits and uncaptured history may remain. Downloads, form data and cache are not part of automatic cleanup.
+  - **Ghost Tab:** Opens a private window, leaving the original tab intact. Allow the extension in private windows. Private tabs can share a session until the last private window closes; closing one is not a secure erase.
+  - **Sleep, screen lock and inactivity:** Automatic locking remains enabled. A crash or force-quit may leave browser records behind. Startup never clears them automatically.
 - **2FA TOTP, On-Screen QR Scanner & Auto-Prompt Card:** Live RFC 6238 countdown codes with an on-demand draggable square screen-QR overlay (isolated closed Shadow DOM, `captureVisibleTab` + `BarcodeDetector` / macOS Apple Vision `VNDetectBarcodesRequest`), plus automatic 2FA prompt detection that pops up a top-right floating Fill / Copy code card on matching sites when unlocked (supports single-input and 6/8-box split OTP forms; raw secrets never enter the page).
 - **Auto-Fill, Save/Update Logins & Live WebAuthn Passkeys:** Detects login forms to offer one-click closed Shadow DOM autofill (passwords stay in background until clicked) and prompts to save or update credentials on submit/SPA login; intercepts website `navigator.credentials.create` / `.get` passkey requests with a top-right approval card (or falls back cleanly to browser/Mac passkeys); and includes a rejection-sampled CSPRNG password generator.
 - **Offline Password Manager Importer:** Dedicated import window supporting Bitwarden (JSON/CSV), 1Password, Proton Pass, LastPass, KeePassXC, Dashlane, Chrome/Edge/Brave, and Firefox exports with preview, deduplication, and atomic rollback.
@@ -47,7 +46,7 @@
 │       └── vendor/             # Vendored hash-wasm Argon2id WASM + LICENSE
 ├── native-host/                # Local disk host, exit watchdog & macOS Swift helper
 │   ├── nullvault_host.py       # Pure stdlib Python 3 Native Messaging Host
-│   ├── nullvault_watchdog.py   # Detached OS-level browser-exit SQLite cleaner
+│   ├── nullvault_watchdog.py   # Per-browser exit monitor
 │   ├── touchid_helper.swift    # macOS Touch ID, Secure Enclave & Vision QR binary source
 │   ├── install-mac.sh          # macOS / Linux Native Host + Swift compiler installer
 │   ├── install-windows.ps1     # Windows 10/11 HKCU installer (no admin required)
@@ -91,10 +90,12 @@ Outputs:
 
 ### 2. Install the Native Messaging Host (Recommended)
 
-The extension works immediately in browser-storage fallback mode, or with the local Native Host for:
+Upgrade the extension in place with the same ID before upgrading the native host in all browsers. The previous host supports ordinary use with one writer at a time; it cannot guarantee atomic conflict detection. The new host rejects writes from older extensions. When another browser saves first, lock and reopen the vault before editing again. Never choose new local storage if an existing disk vault is unavailable.
+
+The extension supports a separate browser-only vault or the local Native Host for:
 - Single shared `vault.bin` on disk across Firefox & Chromium browsers
 - 3-pass cryptographic shredding on self-destruct
-- OS-level browser-exit cookie/history cleanup
+- Revision checks and isolated uploads across browsers
 - macOS Touch ID, Apple Vision QR scanning, and Secure Enclave device binding
 
 #### macOS / Linux

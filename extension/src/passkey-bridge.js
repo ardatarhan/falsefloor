@@ -9,6 +9,7 @@
   const extApi = typeof browser !== 'undefined' ? browser : chrome;
 
   function sendMsg(msg) {
+    if (typeof browser !== 'undefined') return browser.runtime.sendMessage(msg);
     return new Promise((resolve, reject) => {
       try {
         const p = extApi.runtime.sendMessage(msg, (res) => {

@@ -10,7 +10,7 @@ so two concurrent commits can never clobber each other's bytes.
 ``locked_vault_dir`` wraps destructive sections (``write_commit``,
 ``shred_delete``) with a cross-process advisory lock on ``<vault_dir>/.lock``
 using fcntl on POSIX and msvcrt.locking on Windows. Stale transaction records
-whose owning PID is gone are reaped at the top of every request.
+whose owning PID is gone are reaped when a new upload begins.
 """
 
 import contextlib
@@ -27,7 +27,7 @@ TXN_STALE_SECS = 3600  # one hour
 
 
 def is_valid_txid(txid):
-    return isinstance(txid, str) and bool(TXN_ID_RE.match(txid))
+    return isinstance(txid, str) and bool(TXN_ID_RE.fullmatch(txid))
 
 
 def _assert_not_symlink(path):
@@ -65,28 +65,30 @@ def txn_device_key_staged(vault_dir, txid):
     return path
 
 
-def _open_secure(path, flags, mode=0o600):
-    _assert_not_symlink(path)
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    if hasattr(os, "O_BINARY"):
-        flags |= os.O_BINARY
-    return os.open(path, flags, mode)
 
 
 def write_txn_state(vault_dir, txid, record):
     path = txn_state_path(vault_dir, txid)
-    tmp = path + ".tmp"
-    _assert_not_symlink(tmp)
-    fd = _open_secure(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    write_record(path, record)
+
+
+def sync_dir(path):
+    if sys.platform != "win32":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def write_record(path, record):
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path),
+                                     delete=False) as f:
         json.dump(record, f, separators=(",", ":"))
         f.flush()
-        try:
-            os.fsync(f.fileno())
-        except OSError:
-            pass
-    os.replace(tmp, path)
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
 
 
 def load_txn_state(vault_dir, txid):
@@ -103,11 +105,6 @@ def load_txn_state(vault_dir, txid):
     return None
 
 
-def touch_txn_state(vault_dir, txid, **updates):
-    rec = load_txn_state(vault_dir, txid) or {}
-    rec.update(updates)
-    rec["last_chunk_at"] = int(time.time())
-    write_txn_state(vault_dir, txid, rec)
 
 
 def remove_txn_artifacts(vault_dir, txid, shred_fn):
@@ -225,13 +222,8 @@ def locked_vault_dir(vault_dir):
         if sys.platform == "win32":
             import msvcrt
 
-            while True:
-                try:
-                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-                    acquired = True
-                    break
-                except OSError:
-                    time.sleep(0.05)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            acquired = True
         else:
             import fcntl
 

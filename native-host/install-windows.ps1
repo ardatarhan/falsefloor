@@ -19,49 +19,51 @@ $HostPy = Join-Path $ScriptDir "nullvault_host.py"
 $BuildPy = Join-Path $ScriptDir "..\scripts\build.py"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "NullVault"
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-# Locate Python 3 executable
+# Resolve the actual interpreter, not a launcher or a PATH alias. JSON escapes
+# non-ASCII characters even when Windows PowerShell decodes stdout as OEM.
 $PythonCmd = $null
-foreach ($cand in @("python", "python3", "py")) {
-    $found = Get-Command $cand -ErrorAction SilentlyContinue
-    if ($found) {
-        $PythonCmd = $found.Source
-        break
-    }
+foreach ($cand in @("py.exe", "python.exe", "python3.exe")) {
+    $found = Get-Command $cand -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $found) { continue }
+    $opts = @()
+    if ($cand -eq "py.exe") { $opts = @("-3") }
+    try {
+        $result = & $found.Source @opts -c 'import json,sys; assert sys.version_info.major == 3; print(json.dumps(sys.executable))' 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $result) { continue }
+        $exe = $result | ConvertFrom-Json
+        if (Test-Path -LiteralPath $exe -PathType Leaf) {
+            $PythonCmd = $exe
+            break
+        }
+    } catch { continue }
 }
 if (-not $PythonCmd) {
-    Write-Error "Python 3 not found! Install Python 3 from https://www.python.org and retry."
-    exit 1
+    throw "Python 3 not found! Install Python 3 from https://www.python.org and retry."
 }
 
-# Create Windows .bat wrapper for stdio native messaging; chcp 65001 keeps UTF-8 argv/stdio.
+$idArgs = @("--print-id")
+if (-not [string]::IsNullOrWhiteSpace($FirefoxAddonId)) {
+    $idArgs += "--firefox-id=$FirefoxAddonId"
+}
+$idOut = & $PythonCmd $BuildPy @idArgs
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($idOut)) {
+    throw "Could not resolve the Firefox ID. Check the build and any ID overrides."
+}
+$FirefoxAddonId = ($idOut -split "`t")[0].Trim()
+
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+# cmd reads the first line before chcp, so it must be ASCII without a BOM.
 $BatPath = Join-Path $InstallDir "nullvault_host.bat"
-if ($PythonCmd -like "*py.exe") {
-    $BatContent = "@echo off`r`nchcp 65001 >nul`r`n`"$PythonCmd`" -3 -u `"$HostPy`" %*`r`n"
-} else {
-    $BatContent = "@echo off`r`nchcp 65001 >nul`r`n`"$PythonCmd`" -u `"$HostPy`" %*`r`n"
-}
-[System.IO.File]::WriteAllText($BatPath, $BatContent, (New-Object System.Text.UTF8Encoding $true))
-
-# Resolve Firefox addon id via build.py so signer and installer always agree.
-# Highest priority: explicit -FirefoxAddonId parameter. Lowest: built-in defaults.
-if ([string]::IsNullOrWhiteSpace($FirefoxAddonId) -and (Test-Path $BuildPy)) {
-    try {
-        $idOut = & $PythonCmd $BuildPy --print-id 2>$null
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($idOut)) {
-            $FirefoxAddonId = ($idOut -split "`t")[0].Trim()
-        }
-    } catch {
-        # Silently ignore; fall through to defaults below.
-    }
-}
+$BatContent = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nchcp 65001 >nul`r`n`"$($PythonCmd.Replace('%','%%'))`" -u `"$($HostPy.Replace('%','%%'))`" %*`r`n"
+$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[System.IO.File]::WriteAllText($BatPath, $BatContent, $Utf8NoBom)
 
 if ([string]::IsNullOrWhiteSpace($ChromeExtensionId)) {
     Write-Host "============================================================" -ForegroundColor Cyan
     Write-Host " Falsefloor Native Host Installer (Windows)" -ForegroundColor Cyan
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "Firefox is registered automatically for 'falsefloor@local.offline'."
+    Write-Host "Firefox will be registered for '$FirefoxAddonId'."
     Write-Host "For Chrome/Edge/Brave, enter the Extension ID from chrome://extensions (optional)."
     $ChromeExtensionId = Read-Host "Chrome/Edge/Brave Extension ID (optional)"
 }
@@ -79,7 +81,7 @@ $FirefoxJson = @{
     type = "stdio"
     allowed_extensions = $AllowedFirefox
 } | ConvertTo-Json -Depth 4
-[System.IO.File]::WriteAllText($FirefoxManifestPath, $FirefoxJson, [System.Text.Encoding]::UTF8)
+[System.IO.File]::WriteAllText($FirefoxManifestPath, $FirefoxJson, $Utf8NoBom)
 
 $FirefoxReg = "HKCU:\Software\Mozilla\NativeMessagingHosts\$HostName"
 New-Item -Path $FirefoxReg -Force | Out-Null
@@ -96,7 +98,7 @@ if (-not [string]::IsNullOrWhiteSpace($ChromeExtensionId)) {
         type = "stdio"
         allowed_origins = @("chrome-extension://$ChromeExtensionId/")
     } | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($ChromiumManifestPath, $ChromiumJson, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($ChromiumManifestPath, $ChromiumJson, $Utf8NoBom)
 
     $ChromiumRegPaths = @(
         "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName",

@@ -19,6 +19,7 @@ let parsed = null;
 let toastTimer = null;
 
 function sendMsg(msg) {
+  if (typeof browser !== 'undefined') return browser.runtime.sendMessage(msg);
   return new Promise((resolve, reject) => {
     try {
       const p = api.runtime.sendMessage(msg, (res) => {

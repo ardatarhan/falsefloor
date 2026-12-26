@@ -45,7 +45,7 @@
           ok: true,
           initialized: state !== 'setup',
           unlocked: state === 'vault',
-          storage: { mode: 'native', vaultPath: '~/.nullvault/vault.bin', platform: 'Darwin', exists: true },
+          storage: { mode: 'native', vaultPath: '~/.nullvault/vault.bin', platform: 'Darwin', exists: state !== 'setup', revision: state === 'setup' ? null : '0'.repeat(64) },
           biometrics: { available: true, enrolled: true, label: 'Touch ID' },
           deviceBind: { available: true, enabled: params.get('bound') === '1' },
           liveStats: { browserCookies: 374, browserHistory: 274 },
@@ -55,7 +55,11 @@
         if (msg.password === 'wrong') return { ok: false, error: 'Incorrect password. Try again.' };
         return { ok: true, data, restoredCookies: 0, restoredHistory: 0 };
       case 'SAVE_DATA':
-        return { ok: true, data: msg.data };
+        if (JSON.stringify(data[msg.field]) !== JSON.stringify(msg.before)) {
+          return { ok: false, error: 'Vault changed. Reload and try again.' };
+        }
+        data[msg.field] = msg.value;
+        return { ok: true, data };
       case 'IMPORT_ITEMS': {
         const it = msg.items || {};
         return {

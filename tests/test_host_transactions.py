@@ -20,9 +20,12 @@ import tempfile
 import time
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HOST_PY = os.path.join(ROOT, "native-host", "nullvault_host.py")
-TOUCHID_BIN = os.path.join(ROOT, "native-host", "nullvault-touchid")
+from pathlib import Path
+
+if __package__:
+    from .test_host_and_build import close_host, isolated_script
+else:
+    from test_host_and_build import close_host, isolated_script
 CONTAINER_SIZE = 2097152
 CHUNK_SIZE = 262144
 
@@ -44,7 +47,7 @@ class HostFixture:
         # Don't let the test runner's PYTHONPATH drag in other installed copies.
         env.pop("PYTHONPATH", None)
         self.proc = subprocess.Popen(
-            [sys.executable, HOST_PY],
+            [sys.executable, "-I", isolated_script(self.home)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -62,14 +65,7 @@ class HostFixture:
         return json.loads(body.decode("utf-8"))
 
     def close(self):
-        try:
-            self.proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
+        close_host(self.proc)
         self.tmp.cleanup()
 
 
@@ -132,6 +128,7 @@ class ProtocolV2Tests(unittest.TestCase):
         self.assertEqual(r["storageProtocol"], 2)
         self.assertEqual(r["exists"], False)
         self.assertIsNone(r["revision"])
+        self.assertFalse(os.path.exists(self.fx.vault_dir))
 
         # After a commit, ping returns the matching sha256 hex.
         data = _vault_bytes(1)
@@ -349,8 +346,10 @@ class ProtocolV2Tests(unittest.TestCase):
                 "last_chunk_at": int(time.time()),
             }, f)
 
-        # Any command triggers the janitor pass.
         self.fx.send({"cmd": "ping"})
+        self.assertTrue(os.path.exists(dead_part))
+        self.assertTrue(os.path.exists(dead_rec))
+        _write_chunks(self.fx, secrets.token_hex(16), b"new upload")
 
         self.assertFalse(os.path.exists(dead_part), "stale dead-owner artifacts must be reaped")
         self.assertFalse(os.path.exists(dead_rec))
@@ -386,6 +385,79 @@ class ProtocolV2Tests(unittest.TestCase):
             self.assertEqual(f.read(), other)
 
     # ---- device key error path ---------------------------------------------
+
+    def test_contiguous_offsets_only(self):
+        tx = "a" * 32
+        _write_chunks(self.fx, tx, b"abc")
+        for offset in (0, 2, 4, CONTAINER_SIZE - 1, 3.5):
+            self.assertFalse(self.fx.send({"cmd": "write_chunk", "transactionId": tx,
+                                           "offset": offset, "data": "ZA=="})["ok"])
+        self.assertFalse(_commit(self.fx, tx, None)["ok"])
+        self.assertFalse(self.fx.send({"cmd": "ping"})["exists"])
+
+    def test_no_legacy_cas_bypass(self):
+        tx = "b" * 32
+        _write_chunks(self.fx, tx, _vault_bytes(12))
+        self.assertFalse(self.fx.send({"cmd": "write_commit", "transactionId": tx})["ok"])
+        self.assertFalse(self.fx.send({"cmd": "ping"})["exists"])
+
+    def test_wrong_staged_key_cannot_replace_old_pair(self):
+        root = Path(self.fx.vault_dir)
+        root.mkdir()
+        (root / ".txn").mkdir()
+        tx = "c" * 32
+        original = _vault_bytes(13)
+        old_key = b'{"seKeyB64":"AAAA","peerPubB64":"BBBB"}'
+        (root / "vault.bin").write_bytes(original)
+        (root / ".device_key").write_bytes(old_key)
+        (root / ".txn" / (tx + ".json")).write_text(json.dumps({
+            "pid": self.fx.proc.pid, "started_at": time.time(),
+            "key_digest": hashlib.sha256(old_key).hexdigest(),
+        }))
+        (root / f".device_key.tx-{tx}.staged").write_bytes(old_key.replace(b"AAAA", b"CCCC"))
+        _write_chunks(self.fx, tx, _vault_bytes(14))
+        result = _commit(self.fx, tx, hashlib.sha256(original).hexdigest(),
+                         deviceKeyAction="commit", shredFirst=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual((root / "vault.bin").read_bytes(), original)
+        self.assertEqual((root / ".device_key").read_bytes(), old_key)
+
+    def test_interrupted_panic_before_rename_keeps_original_pair(self):
+        root = Path(self.fx.vault_dir)
+        root.mkdir()
+        original = _vault_bytes(16)
+        key = b'{"seKeyB64":"AAAA","peerPubB64":"BBBB"}'
+        (root / "vault.bin").write_bytes(original)
+        (root / ".device_key").write_bytes(key)
+        os.link(root / "vault.bin", root / ".retired")
+        (root / ".pending").write_text(json.dumps({
+            "txid": "e" * 32, "before": hashlib.sha256(original).hexdigest(),
+            "after": "0" * 64, "action": "clear", "panic": True,
+        }))
+        self.assertTrue(self.fx.send({"cmd": "se_status"})["enabled"])
+        self.assertEqual((root / ".device_key").read_bytes(), key)
+        self.assertEqual(_read_vault(self.fx), original)
+        self.assertFalse((root / ".retired").exists())
+
+    def test_interrupted_key_promotion_recovered_before_abort(self):
+        root = Path(self.fx.vault_dir)
+        root.mkdir()
+        tx = "d" * 32
+        new = _vault_bytes(15)
+        key = b'{"seKeyB64":"AAAA","peerPubB64":"BBBB"}'
+        (root / "vault.bin").write_bytes(new)
+        (root / f".device_key.tx-{tx}.staged").write_bytes(key)
+        journal = root / ".pending"
+        journal.write_text(json.dumps({
+            "txid": tx, "before": None, "after": hashlib.sha256(new).hexdigest(),
+            "action": "commit", "key_digest": hashlib.sha256(key).hexdigest(),
+        }))
+        self.assertTrue(self.fx.send({"cmd": "ping"})["ok"])
+        self.assertTrue(journal.exists())
+        self.assertTrue(self.fx.send({"cmd": "write_abort", "transactionId": tx})["ok"])
+        self.assertEqual((root / ".device_key").read_bytes(), key)
+        self.assertFalse(journal.exists())
+        self.assertEqual(_read_vault(self.fx), new)
 
     def test_se_status_malformed_device_key_returns_error(self):
         os.makedirs(self.fx.vault_dir, exist_ok=True)
