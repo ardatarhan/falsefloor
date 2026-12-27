@@ -2,7 +2,9 @@
 
 ## Supported Versions
 
-Only the latest minor release (`1.10.x`) receives security fixes.
+Only the latest minor release (`1.11.x`) receives security fixes.
+
+Managed snapshots are encrypted container copies, not independent recovery keys. Dates, sizes and digests can reveal snapshot activity. Checksums detect accidental corruption, not a malicious rewrite of both data and metadata. Password changes do not re-encrypt old snapshots. Device binding requires the matching key. Keeping backups after a panic wipe leaves prior data recoverable; deletion cannot guarantee physical erasure on SSDs or removal from external backups. Upgrade all clients before increasing capacity.
 
 Version 1.10.1 checks disk revisions atomically with the v2 host. Legacy hosts support only one writer at a time. Never use setup as a recovery tool. Restore requires a valid master password and, for bound backups, the matching device key. The browser does not provide atomic compare-and-delete for cookies or history. Normal lock cleanup is best effort, and a crash can leave browser data intact. Ghost tabs use browser private windows, not isolated profiles or forensic erasure.
 
@@ -12,14 +14,14 @@ Version 1.10.1 checks disk revisions atomically with the v2 host. Legacy hosts s
 
 ### 1. Dual-Slot Fixed-Size Container (`vault.bin`)
 
-- Total size: **2,097,152 bytes (2 MiB)**, fixed regardless of item count.
-- Layout:
+- Total size: **2, 4 or 8 MiB**, fixed regardless of item count. Each slot occupies half the file.
+- Default layout (2 MiB):
   - Bytes `0 .. 1,048,575` (**Slot A**, 1 MiB): Primary vault.
   - Bytes `1,048,576 .. 2,097,151` (**Slot B**, 1 MiB): Secondary / duress vault.
 - Per-slot binary format (no plaintext version header or flags):
   - `salt`: 32 random bytes (`crypto.getRandomValues`)
   - `iv`: 12 random bytes (regenerated on every single save, even when reusing a cached session key)
-  - `ciphertext + auth tag`: AES-256-GCM (128-bit tag) over `1,048,516` plaintext bytes:
+  - `ciphertext + auth tag`: AES-256-GCM (128-bit tag) over the slot size minus 60 bytes:
     - Bytes `0..3`: 4-byte magic (`NVZ1` for gzip-compressed UTF-8 JSON, `NVLT` for uncompressed JSON)
     - Bytes `4..7`: big-endian `uint32` payload length
     - Bytes `8..8+len-1`: JSON payload

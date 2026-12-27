@@ -429,6 +429,25 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .settings-actions { margin: -2px 0 14px; }
 .pane-spacer { height: 6px; }
 
+#capacity-summary {
+  margin: 4px 14px 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+#capacity-summary:empty { display: none; }
+#capacity-meter { width: 100%; height: 10px; accent-color: var(--accent); }
+#capacity-meter[data-level="high"] { accent-color: #f3cb58; }
+#capacity-meter[data-level="critical"] { accent-color: #ff7774; }
+#capacity-summary[data-level="high"], #backup-warning { color: #f3cb58; }
+#capacity-summary[data-level="critical"] { color: #ff7774; font-weight: 600; }
+#backup-warning { overflow-wrap: anywhere; font-size: 12px; }
+#modal-form select {
+  width: 100%; padding: 9px;
+  font: inherit; color: var(--text); background: var(--field);
+  border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+}
+
 /* ---------- Custom select ---------- */
 .cselect { position: relative; flex-shrink: 0; }
 .cselect-btn {

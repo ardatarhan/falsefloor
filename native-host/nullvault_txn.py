@@ -14,12 +14,16 @@ whose owning PID is gone are reaped when a new upload begins.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 
+CONTAINER_SIZES = (2097152, 4194304, 8388608)
+MAX_CHUNK_BYTES = 262144
 TXN_DIR_NAME = ".txn"
 LOCK_FILE_NAME = ".lock"
 TXN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -33,6 +37,40 @@ def is_valid_txid(txid):
 def _assert_not_symlink(path):
     if os.path.islink(path):
         raise ValueError(f"Refusing to operate on symlink: {path}")
+
+
+def open_secure(path, flags, mode=0o600):
+    _assert_not_symlink(path)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    return os.open(path, flags, mode)
+
+
+def read_container(path, offset=0, length=0, destination=None):
+    """Hash a stable container, optionally collecting a range or streaming a copy."""
+    fd = open_secure(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as f:
+        initial = os.fstat(fd)
+        size = initial.st_size
+        if not stat.S_ISREG(initial.st_mode) or size not in CONTAINER_SIZES:
+            raise ValueError(f"Invalid container size: {size}")
+        if offset + length > size:
+            raise ValueError("Invalid chunk range")
+        digest = hashlib.sha256()
+        data = b""
+        for start in range(0, size, MAX_CHUNK_BYTES):
+            chunk = f.read(MAX_CHUNK_BYTES)
+            if len(chunk) != MAX_CHUNK_BYTES:
+                raise ValueError("Incomplete vault read")
+            digest.update(chunk)
+            if destination is not None:
+                destination.write(chunk)
+            if length and start < offset + length and start + len(chunk) > offset:
+                data += chunk[max(0, offset - start):offset + length - start]
+        final = os.stat(path, follow_symlinks=False)
+        if (not os.path.samestat(initial, final) or initial.st_mtime_ns != final.st_mtime_ns
+                or final.st_size != size):
+            raise ValueError("Vault changed during read")
+        return digest.hexdigest(), size, data
 
 
 def get_txn_dir(vault_dir):

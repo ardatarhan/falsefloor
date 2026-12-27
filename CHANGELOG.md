@@ -2,6 +2,12 @@
 
 All notable changes to Falsefloor are documented in this file.
 
+## [1.11.0] - Unreleased
+
+- Keep encrypted daily and manual backups locally. Verify backups before restore and take a safety copy before replacement. Choose whether a panic wipe removes managed backups.
+- Show compressed usage, estimated category sizes and warnings at 80% and 95%.
+- Optionally expand a disk vault to 4 or 8 MiB after upgrading every client and the native host. Existing vaults keep their size until explicitly expanded.
+
 ## [1.10.1] - 2026-12-27
 
 - Preserve browser data after interrupted sync. Limit automatic cleanup to saved records and move Ghost tabs into private windows.

@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: "22"
       - name: Test storage and extension message handling
-        run: node --test tests/runtime.test.mjs
+        run: node --test tests/runtime.test.mjs tests/backups.test.mjs tests/recovery.test.mjs
 
       - name: Run build, manifest CSP, Native Host & watchdog tests
         env:
@@ -53,7 +53,7 @@ jobs:
       - name: Run transaction, scoped-watchdog & packaging unit tests
         env:
           CI: "true"
-        run: python3 -m unittest -v tests.test_host_transactions tests.test_host_watchdog_scoped tests.test_packaging
+        run: python3 -m unittest discover -s tests -v
 
       - name: Verify no personal secrets or invalid CSP in built manifests
         shell: bash
@@ -65,7 +65,7 @@ jobs:
                   m = json.load(f)
               csp = m["content_security_policy"]["extension_pages"]
               assert "connect-src 'none'" in csp, f"{target} missing connect-src 'none'"
-              assert m["version"] == "1.10.1", f"{target} manifest version must be 1.10.1, got {m['version']}"
+              assert m["version"] == "1.11.0", f"{target} manifest version must be 1.11.0, got {m['version']}"
               assert "content_scripts" not in m, f"{target} must not declare content_scripts"
           print("[OK] Built manifests passed security assertions")
           PY

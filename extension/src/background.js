@@ -3,6 +3,7 @@ import {
   bytesToBase64,
   clearKeyCache,
   CONTAINER_SIZE,
+  measureCapacity,
   createContainer,
   decryptSlot,
   generateId,
@@ -10,7 +11,7 @@ import {
   KdfUnavailableError,
   openContainer,
   shredRealSlot,
-  SLOT_SIZE,
+  validContainerSize,
   updateContainerSlot,
 } from './crypto.js';
 import { createDefaultDecoyVaultData, createEmptyVaultData } from './decoy-defaults.js';
@@ -19,6 +20,7 @@ import {
   api,
   armBrowserWatchdog,
   clearBiometric,
+  createBackup,
   deriveDeviceSecret,
   destroyAllContainers,
   disarmBrowserWatchdog,
@@ -27,9 +29,12 @@ import {
   getBrowserProcessInfo,
   getDeviceBindStatus,
   getStorageStatus,
+  listBackups,
   loadContainer,
   loadMeta,
   prepareDeviceBind,
+  readBackup,
+  setBackupPolicy,
   saveContainer,
   saveMeta,
   scanQrViaNative,
@@ -56,6 +61,7 @@ import { removeSavedCookies, removeSavedHistory } from './cleanup.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
 const SYNC_ALARM = 'nullvault_live_sync';
+const BACKUP_ALARM = 'nullvault_daily_backup';
 const SESSION_RAM_KEY = 'nullvault_ram_session';
 const MAX_HISTORY_ITEMS = 2000;
 const MAX_FAVICONS = 100;
@@ -112,6 +118,10 @@ const USER_ACTIVITY_MESSAGES = new Set([
   'SAVE_DATA',
   'IMPORT_ITEMS',
   'CHANGE_PASSWORD',
+  'CREATE_BACKUP',
+  'RESTORE_BACKUP',
+  'GROW_VAULT',
+  'SET_BACKUP_POLICY',
   'CONFIRM_PENDING_LOGIN',
   'DISMISS_PENDING_LOGIN',
   'STAGE_PENDING_LOGIN',
@@ -156,7 +166,7 @@ async function ensureSessionHydrated() {
     const res = await api.storage.session.get([SESSION_RAM_KEY]);
     const saved = res?.[SESSION_RAM_KEY];
     if (saved && saved.unlocked && saved.data) {
-      if (!saved.base?.revision) return clearSession();
+      if (!saved.base?.revision || !validContainerSize(saved.base.size)) return clearSession();
       // Smart OS-level check: confirm the browser PID did not change (i.e. browser wasn't restarted)
       if (saved.browserPid && saved.browserPid > 0) {
         const current = await getBrowserProcessInfo();
@@ -880,6 +890,7 @@ function persistCurrentSession({patch = null} = {}) {
     owner.base = await saveContainer(updated, {base});
     Object.assign(owner.data, patch, {updatedAt});
     await saveSessionToRam();
+    if (owner.slot === 'real' && lastBackupDay !== utcDay()) await dailyBackup(owner.base);
     if (owner.slot === 'real' && patch?.settings) {
       await saveMeta({
         maxFailedAttempts: Number(session.data.settings.maxFailedAttempts) || 3,
@@ -1032,6 +1043,7 @@ if (api.runtime && api.runtime.onStartup) {
   api.runtime.onStartup.addListener(async () => {
     await ensureSessionHydrated();
     if (session.unlocked) await clearSession();
+    await scheduleDailyBackup();
   });
 }
 
@@ -1332,10 +1344,37 @@ async function syncLiveBrowserState() {
   }
 }
 
+// Snapshot the last committed ciphertext, even while locked. The backend enforces
+// one snapshot per UTC day across worker restarts and multiple browsers.
+let backupWarning = null;
+let lastBackupDay = null;
+const utcDay = () => Math.floor(Date.now() / 86400000);
+async function dailyBackup(base) {
+  try {
+    base ??= await getStorageStatus();
+    if (base.managedBackups && base.revision) {
+      const item = await createBackup(base, 'daily');
+      lastBackupDay = Math.floor(item.createdAt / 86400000);
+    }
+    backupWarning = null;
+  } catch (error) {
+    backupWarning = `Daily backup failed: ${error.message}`;
+  }
+}
+
+async function scheduleDailyBackup() {
+  api.alarms.create(BACKUP_ALARM, {periodInMinutes: 60});
+  await dailyBackup();
+}
+
+api.runtime.onInstalled?.addListener(scheduleDailyBackup);
+
 // --- Auto-lock, sleep check & periodic live-sync alarm listener ---
 if (api.alarms && api.alarms.onAlarm) {
   api.alarms.onAlarm.addListener(async (alarm) => {
-    if (alarm.name === AUTOLOCK_ALARM) {
+    if (alarm.name === BACKUP_ALARM) {
+      await dailyBackup();
+    } else if (alarm.name === AUTOLOCK_ALARM) {
       await ensureSessionHydrated();
       if (session.unlocked) {
         const locked = await checkAutoLockAndSleep({ checkActiveBump: true });
@@ -1446,12 +1485,99 @@ async function decodeQrFromTabScreenshot(dataUrl, rect, viewport) {
 let requestQueue = Promise.resolve();
 
 async function destination(msg) {
-  await persistChain;
   const base = await loadContainer();
   if (base.mode !== msg.mode || base.revision !== msg.expectedRevision) {
     throw new Error('Vault changed. Refresh and confirm again.');
   }
   return base;
+}
+
+// Run migrations in the same queue as autosaves. No retry with newer bytes:
+// confirmation and recovery snapshots both belong to the exact original revision.
+function exclusiveWrite(operation) {
+  const task = persistChain.then(operation);
+  persistChain = task.catch(() => {});
+  return task;
+}
+
+function canGrow(base) {
+  return base.mode === 'native' && base.managedBackups && validContainerSize(base.size * 2);
+}
+
+async function verifyBoth(owner, {realPassword, decoyPassword}) {
+  if (!realPassword || !decoyPassword) throw new Error('Both current passwords are required.');
+  const base = await loadContainer(owner.base);
+  const deviceSecret = getSessionDeviceSecretBytes();
+  const half = base.bytes.length / 2;
+  const [verified, secondary] = await Promise.all([
+    decryptSlot(realPassword, base.bytes.subarray(0, half), {deviceSecret}),
+    decryptSlot(decoyPassword, base.bytes.subarray(half), {deviceSecret}),
+  ]);
+  if (!verified || !secondary || owner !== session || lockInFlight || owner.slot !== 'real') {
+    throw new Error('Could not verify both passwords. No changes were made.');
+  }
+  return {base, deviceSecret, secondary};
+}
+
+async function growVault({realPassword, decoyPassword, size, confirm}) {
+  const owner = session;
+  if (confirm !== true || !owner.unlocked || !canGrow(owner.base) ||
+      !validContainerSize(size) || size <= owner.base.size) {
+    throw new Error('Choose a larger supported size and confirm the change.');
+  }
+  const {base, deviceSecret, secondary} = await verifyBoth(owner, {realPassword, decoyPassword});
+  const bytes = await createContainer(realPassword, owner.data, decoyPassword, secondary,
+    {deviceSecret, slotSize:size / 2});
+  if (bytes.length !== size) throw new Error('Unexpected vault size.');
+  await createBackup(base, 'safety');
+  if (owner !== session || lockInFlight) throw new Error('Session changed. Reopen the vault.');
+  owner.base = await saveContainer(bytes, {base, requireNative:true});
+  await saveSessionToRam();
+  return {ok:true};
+}
+
+async function restoreVault(msg) {
+  const base = await destination(msg);
+  if (base.bytes && msg.confirm !== true) throw new Error('Confirm replacement first.');
+  if (!msg.password) throw new Error('Enter the backup password.');
+  const bytes = msg.type === 'RESTORE_BACKUP'
+    ? await readBackup(base, msg.id) : base64ToBytes(msg.b64 || '');
+  if (!validContainerSize(bytes.length)) throw new Error('Invalid .vault file size.');
+  if (bytes.length > CONTAINER_SIZE && (base.mode !== 'native' || !base.managedBackups)) {
+    throw new Error('Expanded backups require the updated native host.');
+  }
+  const binding = await getDeviceBindStatus(base.mode);
+  let deviceSecret = null;
+  if (binding.enabled) {
+    const auth = await deriveDeviceSecret();
+    if (!auth?.ok || !auth.secret) throw new Error('Device authentication failed.');
+    deviceSecret = base64ToBytes(auth.secret);
+  }
+  let opened;
+  try {
+    opened = await openContainer(bytes, msg.password, {deviceSecret});
+  } finally {
+    clearKeyCache();
+  }
+  if (opened?.slot !== 'real') throw new Error('Backup or master password invalid. Current vault preserved.');
+  if (base.bytes) {
+    if (!base.managedBackups) throw new Error('Update the native host to create a safety backup before replacement.');
+    await createBackup(base, 'safety', msg.type === 'RESTORE_BACKUP' ? msg.id : undefined);
+  }
+  if (lockInFlight) throw new Error('Session changed. Please retry.');
+  await saveContainer(bytes, {base});
+  await clearSession();
+  backupWarning = null;
+  try {
+    if (base.mode === 'native') await clearBiometric();
+    const settings = opened.data.settings || {};
+    await saveMeta({failedAttempts:0, maxFailedAttempts:settings.maxFailedAttempts || 3,
+      panicWipeRealVault:settings.panicWipeRealVault !== false,
+      panicWipeBrowserData:settings.panicWipeBrowserData !== false});
+  } catch (error) {
+    return {ok:true, warning:`Backup restored. Check biometric and security settings: ${error.message}`};
+  }
+  return {ok:true};
 }
 
 // --- Message Router (strict sender verification) ---
@@ -1539,6 +1665,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
       ghostTabs: {},
     };
     await saveSessionToRam();
+    await dailyBackup(base);
     if (upgraded || needsKdfUpgrade) {
       persistCurrentSession().catch(() => {});
     }
@@ -1679,7 +1806,7 @@ async function handleMessage(msg, sender = null) {
       return {
         ok: true,
         initialized: storage.exists,
-        warning: lockWarning || storage.warning,
+        warning: lockWarning || backupWarning || storage.warning,
         unlocked: session.unlocked,
         storage,
         biometrics,
@@ -1691,6 +1818,39 @@ async function handleMessage(msg, sender = null) {
         maxFailedAttempts: meta.maxFailedAttempts,
       };
     }
+
+    case 'GET_CAPACITY': {
+      if (!session.unlocked) throw new Error('Vault is locked.');
+      const {base, data} = session;
+      const stats = await measureCapacity(data, base.size / 2);
+      return {ok:true, ...stats, size:base.size, managedBackups:base.managedBackups, canGrow:canGrow(base)};
+    }
+
+    case 'GET_BACKUPS': {
+      const base = session.unlocked ? session.base : await getStorageStatus();
+      if (!base.managedBackups) throw new Error('Managed backups require a newer native host.');
+      return {ok:true, ...await listBackups(base), warning:backupWarning};
+    }
+
+    case 'CREATE_BACKUP':
+    case 'SET_BACKUP_POLICY': {
+      if (!session.unlocked || !session.base.managedBackups) {
+        throw new Error('Backup management is unavailable in this session.');
+      }
+      return exclusiveWrite(async () => {
+        if (msg.type === 'CREATE_BACKUP') {
+          const item = await createBackup(session.base, 'manual');
+          return {ok:true, item};
+        }
+        if (typeof msg.purgeOnPanic !== 'boolean') throw new Error('Select a backup policy.');
+        const {base} = await verifyBoth(session, msg);
+        await setBackupPolicy(base, msg.purgeOnPanic);
+        return {ok:true};
+      });
+    }
+
+    case 'GROW_VAULT':
+      return exclusiveWrite(() => growVault(msg));
 
     case 'SETUP_VAULT': {
       const { realPassword, decoyPassword, maxFailedAttempts, panicWipeBrowserData } = msg;
@@ -1721,6 +1881,7 @@ async function handleMessage(msg, sender = null) {
       });
       const decoyData = createDefaultDecoyVaultData();
 
+      await persistChain;
       const target = await destination(msg);
       if (target.bytes || session.unlocked || (await getDeviceBindStatus(target.mode)).enabled) {
         throw new Error('An existing vault or device binding was found. Setup cancelled.');
@@ -1758,10 +1919,11 @@ async function handleMessage(msg, sender = null) {
       } catch (error) {
         lockWarning = `Vault created, initial sync incomplete: ${error.message}`;
       }
+      await dailyBackup(session.base);
       await armWatchdogForCurrentSession();
       scheduleAutoLock();
       updateBadge();
-      return { ok: true, data: session.data, warning:lockWarning };
+      return { ok: true, data: session.data, warning:lockWarning || backupWarning };
     }
 
     case 'UNLOCK': {
@@ -1796,8 +1958,8 @@ async function handleMessage(msg, sender = null) {
         // Prevent collision with the other slot's password
         const otherSlice =
           session.slot === 'real'
-            ? bytes.subarray(SLOT_SIZE, CONTAINER_SIZE)
-            : bytes.subarray(0, SLOT_SIZE);
+            ? bytes.subarray(bytes.length / 2)
+            : bytes.subarray(0, bytes.length / 2);
         const collides = await decryptSlot(newPassword, otherSlice, { deviceSecret });
         if (collides) {
           return { ok: false, error: 'New password cannot match the other slot password.' };
@@ -1806,8 +1968,8 @@ async function handleMessage(msg, sender = null) {
         // Verify current password genuinely decrypts the active slot on disk
         const activeSlice =
           session.slot === 'real'
-            ? bytes.subarray(0, SLOT_SIZE)
-            : bytes.subarray(SLOT_SIZE, CONTAINER_SIZE);
+            ? bytes.subarray(0, bytes.length / 2)
+            : bytes.subarray(bytes.length / 2);
         const verified = await decryptSlot(currentPassword, activeSlice, { deviceSecret });
         if (!verified) {
           return { ok: false, error: 'Current password could not be verified against the vault file.' };
@@ -1904,8 +2066,8 @@ async function handleMessage(msg, sender = null) {
           throw new Error('Master password could not be verified.');
         }
 
-        const slotA = fresh.bytes.subarray(0, SLOT_SIZE);
-        const slotB = fresh.bytes.subarray(SLOT_SIZE, CONTAINER_SIZE);
+        const slotA = fresh.bytes.subarray(0, fresh.bytes.length / 2);
+        const slotB = fresh.bytes.subarray(fresh.bytes.length / 2);
         const [verifiedReal, decoyData] = await Promise.all([
           decryptSlot(realPassword, slotA, { deviceSecret: null }),
           decryptSlot(decoyPassword, slotB, { deviceSecret: null }),
@@ -1931,6 +2093,7 @@ async function handleMessage(msg, sender = null) {
           session.data.updatedAt = Date.now();
           const boundContainer = await createContainer(realPassword, session.data, decoyPassword, decoyData, {
             deviceSecret: newSecretBytes,
+            slotSize: fresh.bytes.length / 2,
           });
           session.base = await saveContainer(boundContainer, {base:fresh,
             transactionId:seRes.transactionId, deviceKeyAction:'commit', requireNative:true});
@@ -1988,8 +2151,8 @@ async function handleMessage(msg, sender = null) {
           currentSecret = base64ToBytes(seRes.secret);
         }
 
-        const slotA = fresh.bytes.subarray(0, SLOT_SIZE);
-        const slotB = fresh.bytes.subarray(SLOT_SIZE, CONTAINER_SIZE);
+        const slotA = fresh.bytes.subarray(0, fresh.bytes.length / 2);
+        const slotB = fresh.bytes.subarray(fresh.bytes.length / 2);
         const [verifiedReal, decoyData] = await Promise.all([
           decryptSlot(realPassword, slotA, { deviceSecret: currentSecret }),
           decryptSlot(decoyPassword, slotB, { deviceSecret: currentSecret }),
@@ -2004,6 +2167,7 @@ async function handleMessage(msg, sender = null) {
         session.data.updatedAt = Date.now();
         const portableContainer = await createContainer(realPassword, session.data, decoyPassword, decoyData, {
           deviceSecret: null,
+          slotSize: fresh.bytes.length / 2,
         });
         session.base = await saveContainer(portableContainer, {base:fresh, deviceKeyAction:'clear', requireNative:true});
 
@@ -2817,40 +2981,18 @@ async function handleMessage(msg, sender = null) {
       return { ok: true, b64: bytesToBase64(bytes) };
     }
 
-    case 'IMPORT_VAULT': {
-      const bytes = base64ToBytes(msg.b64 || '');
-      if (bytes.length !== CONTAINER_SIZE) {
-        return {
-          ok: false,
-          error: `Invalid .vault file (expected ${CONTAINER_SIZE} bytes, got ${bytes.length} bytes).`,
-        };
-      }
-      const base = await destination(msg);
-      if (base.bytes && msg.confirm !== true) throw new Error('Confirm replacement first.');
-      if (!msg.password) throw new Error('Enter the backup password.');
-      const binding = await getDeviceBindStatus(base.mode);
-      let deviceSecret = null;
-      if (binding.enabled) {
-        const auth = await deriveDeviceSecret();
-        if (!auth?.ok || !auth.secret) throw new Error('Device authentication failed.');
-        deviceSecret = base64ToBytes(auth.secret);
-      }
-      const opened = await openContainer(bytes, msg.password, {deviceSecret});
-      clearKeyCache();
-      if (!opened || opened.slot !== 'real') throw new Error('Backup or master password invalid. Current vault preserved.');
-      await saveContainer(bytes, {base});
-      await clearSession();
-      await saveMeta({failedAttempts:0});
-      if (base.mode === 'native') await clearBiometric();
-      return {ok:true};
-    }
+    case 'IMPORT_VAULT':
+    case 'RESTORE_BACKUP':
+      return exclusiveWrite(() => restoreVault(msg));
 
-    case 'RESET_ALL': {
-      const base = await destination(msg);
-      await destroyAllContainers(base);
-      await clearSession();
-      return { ok: true };
-    }
+    case 'RESET_ALL':
+      return exclusiveWrite(async () => {
+        const base = await destination(msg);
+        await destroyAllContainers(base);
+        await clearSession();
+        backupWarning = null;
+        return {ok:true};
+      });
 
     default:
       return { ok: false, error: 'Unknown command.' };

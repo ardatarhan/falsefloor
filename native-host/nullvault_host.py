@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Falsefloor Cross-Platform Native Messaging Host (Windows / macOS / Linux)
-Stores the fixed-size 2 MB encrypted container directly on disk, shared between
+Stores a 2, 4 or 8 MiB encrypted container directly on disk, shared between
 Firefox and Chrome/Edge/Brave, with 3-pass cryptographic shredding, symlink
 protection, and tamper-resistant failed-attempt tracking.
 
@@ -24,11 +24,19 @@ import time
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import nullvault_backups as backups  # noqa: E402
 import nullvault_txn as txn  # noqa: E402
+from nullvault_txn import CONTAINER_SIZES, MAX_CHUNK_BYTES, open_secure  # noqa: E402
 
-CONTAINER_SIZE = 2097152  # 2 MB fixed size (1 MB Slot A + 1 MB Slot B)
-MAX_CHUNK_BYTES = 262144  # 256 KB raw -> ~349 KB base64 (well under 1 MB native limit)
+CONTAINER_SIZE = CONTAINER_SIZES[0]
 STORAGE_PROTOCOL = 2
+BACKUP_FIELDS = {
+    "backup_create": {"cmd", "kind", "expectedRevision"},
+    "backup_list": {"cmd"},
+    "backup_read": {"cmd", "id", "offset", "length"},
+    "backup_policy": {"cmd", "purgeOnPanic"},
+    "backup_purge": {"cmd"},
+}
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 TOUCHID_BIN = os.path.join(SCRIPT_DIR, "nullvault-touchid")
 WATCHDOG_PY = os.path.join(SCRIPT_DIR, "nullvault_watchdog.py")
@@ -337,44 +345,10 @@ def read_device_key_blob(path=None):
 
 
 def compute_revision(path):
-    """Return lowercase hex SHA256 of the full 2 MiB container, or ``None`` if absent.
-
-    Wrong-size files raise ``ValueError``; IO errors propagate as ``OSError``.
-    The caller (``ping`` / ``read_chunk`` / ``write_commit``) translates
-    exceptions into ``{ok:false,error}`` responses.
-    """
     try:
-        fd = open_secure(path, os.O_RDONLY)
+        return txn.read_container(path)[0]
     except FileNotFoundError:
         return None
-    with os.fdopen(fd, "rb") as f:
-        return _hash_open_vault(f, path)
-
-
-def _hash_open_vault(f, path):
-    initial = os.fstat(f.fileno())
-    if initial.st_size != CONTAINER_SIZE:
-        raise ValueError(f"Invalid container size: {initial.st_size} != {CONTAINER_SIZE}")
-    h = hashlib.sha256()
-    for _ in range(CONTAINER_SIZE // MAX_CHUNK_BYTES):
-        chunk = f.read(MAX_CHUNK_BYTES)
-        if len(chunk) != MAX_CHUNK_BYTES:
-            raise ValueError("Incomplete vault read")
-        h.update(chunk)
-    final = os.stat(path)
-    if not os.path.samestat(initial, final) or initial.st_mtime_ns != final.st_mtime_ns:
-        raise ValueError("Vault changed during read")
-    return h.hexdigest()
-
-
-def open_secure(path, flags, mode=0o600):
-    assert_not_symlink(path)
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    if hasattr(os, "O_BINARY"):
-        flags |= os.O_BINARY
-    fd = os.open(path, flags, mode)
-    return fd
 
 
 def shred_file_in_place(path):
@@ -428,13 +402,6 @@ def _require_txid(req):
     return txid, None
 
 
-def _revision_response(vault_path):
-    try:
-        return compute_revision(vault_path), None
-    except Exception as exc:
-        return None, {"ok": False, "error": f"Vault unreadable: {exc}"}
-
-
 def _key_digest(path):
     blob = read_device_key_blob(path)
     return hashlib.sha256(blob).hexdigest() if blob else None
@@ -475,6 +442,12 @@ def _finish_pending(vault_dir, vault_path):
             shred_and_remove(retired)
             clear_biometrics_silent()
             disarm_watchdog()
+            # A replay must honor the policy captured before the vault rename.
+            purge = record.get("purge")
+            if purge is None:
+                purge = backups.purge_on_panic(vault_dir)
+            if purge:
+                backups.purge(vault_dir, shred_file_in_place)
     elif current == record["before"]:
         # Rename did not land. Never shred this extra link to the live vault.
         if record.get("panic") and os.path.lexists(retired):
@@ -491,9 +464,12 @@ def handle_request(req):
     if cmd == "ping":
         vault_path = os.path.join(get_vault_dir(create=False), "vault.bin")
         # Observational: never delete staged uploads or device keys here.
-        rev, err = _revision_response(vault_path)
-        if err:
-            return err
+        try:
+            rev, size, _ = txn.read_container(vault_path)
+        except FileNotFoundError:
+            rev, size = None, CONTAINER_SIZE
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": f"Vault unreadable: {exc}"}
         return {
             "ok": True,
             "storageProtocol": STORAGE_PROTOCOL,
@@ -501,7 +477,8 @@ def handle_request(req):
             "platform": platform.system(),
             "exists": rev is not None,
             "revision": rev,
-            "containerSize": CONTAINER_SIZE,
+            "containerSize": size,
+            "managedBackups": True,
             "chunkSize": MAX_CHUNK_BYTES,
         }
 
@@ -551,30 +528,59 @@ def _handle_locked(req, vault_dir, vault_path):
         os.replace(st_tmp, state_path)
         return {"ok": True}
 
-    if cmd == "read_chunk":
+    if cmd in BACKUP_FIELDS:
+        fields = BACKUP_FIELDS[cmd]
+        if cmd == "backup_create" and "protectId" in req:
+            fields = fields | {"protectId"}
+        if req.keys() != fields:
+            return {"ok": False, "error": "Invalid backup request"}
+
+    if cmd == "backup_list":
+        return {"ok": True, "items": backups.list_items(vault_dir, _key_digest(device_key_path), shred_file_in_place),
+                "purgeOnPanic": backups.purge_on_panic(vault_dir)}
+
+    if cmd == "backup_create":
+        item = backups.create(vault_dir, vault_path, req.get("kind"), req.get("expectedRevision"),
+                              _key_digest(device_key_path), shred_file_in_place, req.get("protectId"))
+        return {"ok": True, "item": item}
+
+    if cmd == "backup_policy":
+        backups.set_policy(vault_dir, req.get("purgeOnPanic"))
+        return {"ok": True, "purgeOnPanic": req["purgeOnPanic"]}
+
+    if cmd == "backup_purge":
+        backups.purge(vault_dir, shred_file_in_place)
+        return {"ok": True}
+
+    if cmd in ("read_chunk", "backup_read"):
         offset = req.get("offset", 0)
         length = req.get("length", MAX_CHUNK_BYTES)
         if (type(offset) is not int or type(length) is not int or offset < 0
-                or not 0 < length <= MAX_CHUNK_BYTES or offset + length > CONTAINER_SIZE):
+                or not 0 < length <= MAX_CHUNK_BYTES or offset + length > max(CONTAINER_SIZES)):
             return {"ok": False, "error": "Invalid chunk range"}
-        try:
-            fd = open_secure(vault_path, os.O_RDONLY)
-        except FileNotFoundError:
-            return {"ok": True, "exists": False, "data": None, "revision": None}
-        with os.fdopen(fd, "rb") as f:
-            rev = _hash_open_vault(f, vault_path)
-            f.seek(offset)
-            chunk = f.read(length)
-            if len(chunk) != length:
-                raise ValueError("Incomplete vault read")
+        if cmd == "backup_read":
+            rev, size, chunk = backups.read(vault_dir, req.get("id"), _key_digest(device_key_path),
+                                            offset, length)
+        else:
+            try:
+                rev, size, chunk = txn.read_container(vault_path, offset, length)
+            except FileNotFoundError:
+                return {"ok": True, "exists": False, "data": None, "revision": None,
+                        "managedBackups": True, "totalSize": CONTAINER_SIZE}
         return {
             "ok": True,
             "exists": True,
             "offset": offset,
-            "totalSize": CONTAINER_SIZE,
+            "totalSize": size,
+            "managedBackups": True,
             "data": base64.b64encode(chunk).decode("ascii"),
             "revision": rev,
         }
+
+    if cmd in ("write_chunk", "write_commit"):
+        size = req.get("totalSize", CONTAINER_SIZE)
+        if type(size) is not int or size not in CONTAINER_SIZES:
+            return {"ok": False, "error": "Invalid container size"}
 
     if cmd == "write_chunk":
         txid, err = _require_txid(req)
@@ -583,12 +589,14 @@ def _handle_locked(req, vault_dir, vault_path):
         offset = req.get("offset")
         raw = base64.b64decode(req.get("data", ""), validate=True)
         if (type(offset) is not int or offset < 0 or not 0 < len(raw) <= MAX_CHUNK_BYTES
-                or offset + len(raw) > CONTAINER_SIZE):
+                or offset + len(raw) > size):
             return {"ok": False, "error": "Invalid chunk range"}
         if offset == 0:
             txn.reap_stale_txns(vault_dir, shred_file_in_place)
         tx_part = txn.txn_vault_part(vault_dir, txid)
         rec = txn.load_txn_state(vault_dir, txid) or {}
+        if "written" in rec and rec.get("totalSize", CONTAINER_SIZE) != size:
+            return {"ok": False, "error": "Staged container size mismatch"}
         if offset != rec.get("written", 0):
             return {"ok": False, "error": "Noncontiguous chunk"}
         flags = os.O_WRONLY | (os.O_CREAT | os.O_EXCL if offset == 0 else os.O_APPEND)
@@ -600,7 +608,7 @@ def _handle_locked(req, vault_dir, vault_path):
             f.write(raw)
         now = int(time.time())
         rec.setdefault("started_at", now)
-        rec.update(pid=os.getpid(), last_chunk_at=now, written=offset + len(raw))
+        rec.update(pid=os.getpid(), last_chunk_at=now, written=offset + len(raw), totalSize=size)
         txn.write_txn_state(vault_dir, txid, rec)
         return {"ok": True, "written": len(raw), "transactionId": txid}
 
@@ -618,7 +626,7 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": "Stale revision", "revision": current}
 
         rec = txn.load_txn_state(vault_dir, txid) or {}
-        if rec.get("written") != CONTAINER_SIZE:
+        if rec.get("totalSize", CONTAINER_SIZE) != size or rec.get("written") != size:
             return {"ok": False, "error": "Incomplete staged container"}
         action = req.get("deviceKeyAction")
         if action == "keep":
@@ -631,7 +639,8 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": "Invalid device key action for transaction"}
 
         with os.fdopen(open_secure(tx_part, os.O_RDWR), "r+b") as f:
-            if os.fstat(f.fileno()).st_nlink != 1:
+            stat = os.fstat(f.fileno())
+            if stat.st_nlink != 1 or stat.st_size != size:
                 raise ValueError("Invalid staged container")
             os.fsync(f.fileno())
         new_rev = compute_revision(tx_part)
@@ -644,6 +653,7 @@ def _handle_locked(req, vault_dir, vault_path):
             txn.write_record(os.path.join(vault_dir, ".pending"), {
                 "txid": txid, "before": current, "after": new_rev, "action": action,
                 "key_digest": digest, "panic": panic,
+                "purge": panic and backups.purge_on_panic(vault_dir),
             })
             txn.sync_dir(vault_dir)
             if panic:
@@ -667,6 +677,7 @@ def _handle_locked(req, vault_dir, vault_path):
         current = compute_revision(vault_path)
         if "expectedRevision" not in req or req["expectedRevision"] != current:
             return {"ok": False, "error": "Stale revision", "revision": current}
+        backups.purge(vault_dir, shred_file_in_place, reset=True)
         shred_and_remove(vault_path)
         if os.path.lexists(vault_path):
             raise OSError("Could not remove vault")

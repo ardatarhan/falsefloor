@@ -135,6 +135,7 @@
           <span class="pill-text">Local</span>
         </div>
         <div class="lock-links">
+          <button type="button" id="btn-lock-backups" class="link-btn hidden">Backups</button>
           <button type="button" id="btn-lock-import" class="link-btn">Load .vault</button>
           <span class="dot-sep">·</span>
           <button type="button" id="btn-lock-reset" class="link-btn link-danger">Reset</button>
@@ -204,6 +205,7 @@
         <button type="button" id="btn-ghost-burn" class="btn btn-sm ghost-burn-btn">Close</button>
       </div>
 
+      <div id="capacity-summary" role="status"></div>
       <main class="tab-content">
 
         <!-- ===== Passwords / 2FA / Passkeys ===== -->
@@ -496,6 +498,30 @@
               <div class="row-desc">Location</div>
               <div id="settings-storage-info" class="mono-val">-</div>
             </div>
+            <div class="row row-stack">
+              <div id="capacity-detail" class="row-title"></div>
+              <progress id="capacity-meter" class="hidden" aria-labelledby="capacity-detail"></progress>
+              <div id="capacity-groups" class="row-desc"></div>
+              <button id="btn-grow-vault" class="btn btn-ghost hidden">Expand vault</button>
+            </div>
+            <div id="backup-warning" class="row hidden" role="alert"></div>
+            <div id="managed-backups" class="hidden">
+              <div class="row row-stack">
+                <div class="row-title">Encrypted backups</div>
+                <div class="row-desc">Keeps the latest seven of each kind: daily (UTC), manual and safety. Reset deletes managed copies. Exported files are never deleted automatically.</div>
+                <div class="btn-row-full">
+                  <button id="btn-create-backup" class="btn btn-ghost">Back up now</button>
+                  <button id="btn-backups" class="btn btn-ghost">Restore backup</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="row-title" id="purge-label">Delete managed backups on panic</div>
+                  <div class="row-desc" id="purge-risk">Changes require both passwords. If off, old passwords may still recover wiped data.</div>
+                </div>
+                <label class="switch"><input id="purge-backups" type="checkbox" aria-labelledby="purge-label" aria-describedby="purge-risk" disabled /><span class="slider"></span></label>
+              </div>
+            </div>
           </div>
           <button id="btn-import-external" class="btn btn-primary btn-block settings-actions">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -549,7 +575,7 @@
 
     <!-- ============ BOTTOM SHEET ============ -->
     <div id="modal-overlay" class="modal-overlay hidden">
-      <div class="modal-card">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="sheet-grabber"></div>
         <div class="modal-header">
           <h2 id="modal-title">New entry</h2>
@@ -562,7 +588,7 @@
     </div>
 
     <input id="file-import-input" type="file" accept=".vault,.bin" class="hidden" />
-    <div id="toast" class="toast hidden"></div>
+    <div id="toast" class="toast hidden" role="status"></div>
   </div>
 
   <script type="module" src="popup.js"></script>

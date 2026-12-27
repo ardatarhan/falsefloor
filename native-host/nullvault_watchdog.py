@@ -297,7 +297,8 @@ def main():
 
     if not args.profile_root or not (args.wipe_cookies or args.wipe_history):
         return
-    if not os.path.isfile(vault_path) or os.path.getsize(vault_path) != 2097152:
+    if (os.path.islink(vault_path) or not os.path.isfile(vault_path)
+            or os.path.getsize(vault_path) not in txn.CONTAINER_SIZES):
         return
     time.sleep(0.8)
     target_profile = resolve_single_profile(args.profile_root, args.browser, args.profile_match)

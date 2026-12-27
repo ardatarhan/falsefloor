@@ -4,6 +4,14 @@ import { createHash } from 'node:crypto';
 // The same vendored UMD module exports via CommonJS in Node instead of a browser global.
 import wasm from '../extension/src/vendor/hash-wasm-argon2.umd.min.js';
 globalThis.hashwasm = wasm;
+// Node has no browser database. This fixture represents an empty backup store on reset.
+globalThis.indexedDB = {
+  deleteDatabase() {
+    const request = {};
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  },
+};
 const size = 2097152;
 const hash = data => data && createHash('sha256').update(data).digest('hex');
 const memory = () => {

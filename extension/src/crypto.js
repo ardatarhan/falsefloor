@@ -5,14 +5,13 @@
 
 import './vendor/hash-wasm-argon2.umd.min.js';
 
-export const SLOT_SIZE = 1048576; // 1 MB per slot
-export const CONTAINER_SIZE = SLOT_SIZE * 2; // 2 MB total fixed-size container
+export const SLOT_SIZE = 1048576; // Default: 1 MiB per slot
+export const CONTAINER_SIZE = SLOT_SIZE * 2;
 const SALT_LEN = 32;
 const IV_LEN = 12;
 const TAG_LEN = 16;
 const HEADER_LEN = 8; // 4-byte magic ("NVZ1" or "NVLT") + 4-byte uint32 payload length
-const PLAINTEXT_SIZE = SLOT_SIZE - SALT_LEN - IV_LEN - TAG_LEN;
-const MAX_PAYLOAD_BYTES = PLAINTEXT_SIZE - HEADER_LEN;
+const SLOT_OVERHEAD = SALT_LEN + IV_LEN + TAG_LEN + HEADER_LEN;
 const PBKDF2_ITERATIONS = 310000;
 const MAGIC_RAW = new Uint8Array([0x4e, 0x56, 0x4c, 0x54]); // "NVLT" (uncompressed JSON)
 const MAGIC_GZ = new Uint8Array([0x4e, 0x56, 0x5a, 0x31]); // "NVZ1" (gzip-compressed JSON)
@@ -33,15 +32,30 @@ export class KdfUnavailableError extends Error {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export function randomBytes(length) {
-  const out = new Uint8Array(length);
+export function validContainerSize(size) {
+  return size === CONTAINER_SIZE || size === 2 * CONTAINER_SIZE || size === 4 * CONTAINER_SIZE;
+}
+
+function validSlotSize(size) {
+  return typeof size === 'number' && validContainerSize(size * 2);
+}
+
+function payloadLimit(slotSize) {
+  if (!validSlotSize(slotSize)) throw new RangeError('Unsupported vault slot size');
+  return slotSize - SLOT_OVERHEAD;
+}
+
+function fillRandom(out) {
   // Web Crypto getRandomValues caps at 65,536 bytes per call.
   const chunk = 65536;
-  for (let offset = 0; offset < length; offset += chunk) {
-    const slice = out.subarray(offset, Math.min(offset + chunk, length));
-    crypto.getRandomValues(slice);
+  for (let offset = 0; offset < out.length; offset += chunk) {
+    crypto.getRandomValues(out.subarray(offset, offset + chunk));
   }
   return out;
+}
+
+export function randomBytes(length) {
+  return fillRandom(new Uint8Array(length));
 }
 
 // Uniform CSPRNG integer in [0, max) using rejection sampling (eliminates modulo bias)
@@ -228,30 +242,56 @@ async function getKey(password, salt, kdf, deviceSecret = null, bindTag = null) 
   return key;
 }
 
+async function encodePayload(data) {
+  const raw = encoder.encode(JSON.stringify(data));
+  const compressed = await gzipCompress(raw);
+  return compressed && compressed.length < raw.length
+    ? { payload: compressed, magic: MAGIC_GZ }
+    : { payload: raw, magic: MAGIC_RAW };
+}
+
+async function encodedSize(data) {
+  return (await encodePayload(data)).payload.length;
+}
+
+export async function measureCapacity(data, slotSize = SLOT_SIZE) {
+  const limit = payloadLimit(slotSize);
+  const used = await encodedSize(data);
+  // Independent compression estimates don't include cross-field dictionary savings.
+  const { cookies, history, passwords, ...other } = data;
+  const groups = [];
+  for (const [field, value] of Object.entries({ cookies, history, passwords })) {
+    groups.push({ field, bytes: value?.length ? await encodedSize(value) : 0 });
+  }
+  const onlyOther = cookies === undefined && history === undefined && passwords === undefined;
+  const otherBytes = onlyOther ? used : Object.keys(other).length ? await encodedSize(other) : 0;
+  groups.push({ field: 'other', bytes: otherBytes });
+  return { used, limit, groups };
+}
+
+// options.slotSize: bytes per slot; defaults to the original 1 MiB format.
 // options.reuseFrom: existing slot bytes. If its salt already has a cached key for this password,
 // the salt + key are reused (fresh random IV every time) so autosaves stay instant.
 // options.kdf: KDF_ARGON2ID (default) or KDF_PBKDF2 (legacy, tests only).
 // options.deviceSecret: optional 32-byte Uint8Array hardware secret (Secure Enclave binding).
 export async function encryptSlot(password, dataObj, options = {}) {
+  const { slotSize = SLOT_SIZE } = options;
+  const limit = payloadLimit(slotSize);
+  const { payload, magic } = await encodePayload(dataObj);
+  if (payload.length > limit) {
+    throw new Error(
+      `Vault capacity exceeded (${payload.length} / ${limit} bytes). Remove old items to free space.`
+    );
+  }
+
   const kdf = options.kdf === KDF_PBKDF2 ? KDF_PBKDF2 : KDF_ARGON2ID;
   const deviceSecret = options.deviceSecret || null;
   const bindTag = await computeBindTag(deviceSecret);
-  const jsonBytes = encoder.encode(JSON.stringify(dataObj));
-  const compressed = await gzipCompress(jsonBytes);
-  const useGz = compressed && compressed.length < jsonBytes.length;
-  const payload = useGz ? compressed : jsonBytes;
-  const magic = useGz ? MAGIC_GZ : MAGIC_RAW;
-
-  if (payload.length > MAX_PAYLOAD_BYTES) {
-    throw new Error(
-      `Vault capacity exceeded (${payload.length} / ${MAX_PAYLOAD_BYTES} bytes). Remove old items to free space.`
-    );
-  }
 
   let salt = null;
   let key = null;
   const prev = options.reuseFrom;
-  if (prev && prev.length === SLOT_SIZE) {
+  if (prev && prev.length === slotSize) {
     const prevSalt = prev.slice(0, SALT_LEN);
     const hit = cacheGet(prevSalt, kdf, password, bindTag);
     if (hit) {
@@ -264,8 +304,8 @@ export async function encryptSlot(password, dataObj, options = {}) {
     key = await getKey(password, salt, kdf, deviceSecret, bindTag);
   }
 
-  // Fill entire plaintext slot with random padding so ciphertext length never leaks vault size
-  const plaintext = randomBytes(PLAINTEXT_SIZE);
+  const plaintext = new Uint8Array(HEADER_LEN + limit);
+  fillRandom(plaintext.subarray(HEADER_LEN + payload.length));
   plaintext.set(magic, 0);
   const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
   view.setUint32(4, payload.length, false);
@@ -279,7 +319,7 @@ export async function encryptSlot(password, dataObj, options = {}) {
   );
   const ciphertext = new Uint8Array(ciphertextBuf);
 
-  const slot = new Uint8Array(SLOT_SIZE);
+  const slot = new Uint8Array(slotSize);
   slot.set(salt, 0);
   slot.set(iv, SALT_LEN);
   slot.set(ciphertext, SALT_LEN + IV_LEN);
@@ -304,7 +344,7 @@ async function tryDecryptWithKey(key, iv, ciphertext) {
 
     const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
     const payloadLen = view.getUint32(4, false);
-    if (payloadLen <= 0 || payloadLen > MAX_PAYLOAD_BYTES) return null;
+    if (payloadLen <= 0 || payloadLen > plain.length - HEADER_LEN) return null;
 
     const slice = plain.subarray(HEADER_LEN, HEADER_LEN + payloadLen);
     const jsonBytes = isGz ? await gzipDecompress(slice) : slice;
@@ -320,7 +360,7 @@ async function tryDecryptWithKey(key, iv, ciphertext) {
 // Throws KdfUnavailableError if Argon2 cannot run AND the legacy key also fails, so a broken
 // KDF is never mistaken for a wrong password (which would count toward self-destruct).
 export async function decryptSlotDetailed(password, slotBytes, options = {}) {
-  if (!slotBytes || slotBytes.length !== SLOT_SIZE) {
+  if (!validSlotSize(slotBytes?.length)) {
     return null;
   }
   const deviceSecret = options.deviceSecret || null;
@@ -356,15 +396,16 @@ export async function decryptSlot(password, slotBytes, options = {}) {
 }
 
 export async function createContainer(realPassword, realData, decoyPassword, decoyData, options = {}) {
-  const slotOpts = options.deviceSecret ? { deviceSecret: options.deviceSecret } : {};
+  const { slotSize = SLOT_SIZE, deviceSecret } = options;
+  const slotOpts = { slotSize, deviceSecret };
   const [realSlot, decoySlot] = await Promise.all([
     encryptSlot(realPassword, realData, slotOpts),
     encryptSlot(decoyPassword, decoyData, slotOpts),
   ]);
 
-  const container = new Uint8Array(CONTAINER_SIZE);
+  const container = new Uint8Array(slotSize * 2);
   container.set(realSlot, 0);
-  container.set(decoySlot, SLOT_SIZE);
+  container.set(decoySlot, slotSize);
   return container;
 }
 
@@ -372,12 +413,11 @@ export async function createContainer(realPassword, realData, decoyPassword, dec
 // never leaks whether the real password, secondary password, or wrong password was entered.
 // Returns { slot, data, kdf } or null. May throw KdfUnavailableError (never a "wrong password").
 export async function openContainer(containerBytes, password, options = {}) {
-  if (!containerBytes || containerBytes.length !== CONTAINER_SIZE) {
-    return null;
-  }
+  if (!validContainerSize(containerBytes?.length)) return null;
 
-  const realSlot = containerBytes.subarray(0, SLOT_SIZE);
-  const decoySlot = containerBytes.subarray(SLOT_SIZE, CONTAINER_SIZE);
+  const slotSize = containerBytes.length / 2;
+  const realSlot = containerBytes.subarray(0, slotSize);
+  const decoySlot = containerBytes.subarray(slotSize);
 
   const settled = await Promise.allSettled([
     decryptSlotDetailed(password, realSlot, options),
@@ -397,20 +437,27 @@ export async function openContainer(containerBytes, password, options = {}) {
 }
 
 export async function updateContainerSlot(containerBytes, slotName, password, dataObj, options = {}) {
-  const updated = new Uint8Array(containerBytes);
-  const offset = slotName === 'real' ? 0 : SLOT_SIZE;
-  const previous = containerBytes.subarray(offset, offset + SLOT_SIZE);
+  if (!validContainerSize(containerBytes?.length)) throw new RangeError('Unsupported vault size');
+  const slotSize = containerBytes.length / 2;
+  const offset = slotName === 'real' ? 0 : slotSize;
   const newSlot = await encryptSlot(password, dataObj, {
-    reuseFrom: previous,
+    slotSize,
+    reuseFrom: containerBytes.subarray(offset, offset + slotSize),
     deviceSecret: options.deviceSecret || null,
   });
+  const updated = new Uint8Array(containerBytes.length);
+  const other = slotSize - offset;
+  updated.set(containerBytes.subarray(other, other + slotSize), other);
   updated.set(newSlot, offset);
   return updated;
 }
 
 export function shredRealSlot(containerBytes) {
-  const shredded = new Uint8Array(containerBytes);
-  shredded.set(randomBytes(SLOT_SIZE), 0);
+  if (!validContainerSize(containerBytes?.length)) throw new RangeError('Unsupported vault size');
+  const slotSize = containerBytes.length / 2;
+  const shredded = new Uint8Array(containerBytes.length);
+  fillRandom(shredded.subarray(0, slotSize));
+  shredded.set(containerBytes.subarray(slotSize), slotSize);
   return shredded;
 }
 

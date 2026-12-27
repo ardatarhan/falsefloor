@@ -9,9 +9,12 @@ import {
   KDF_ARGON2ID,
   KDF_PBKDF2,
   KdfUnavailableError,
+  measureCapacity,
   openContainer,
+  shredRealSlot,
   SLOT_SIZE,
   updateContainerSlot,
+  validContainerSize,
 } from '/extension/src/crypto.js';
 
 const results = [];
@@ -59,6 +62,56 @@ await step('Round-trip', async () => {
   const wrong = await decryptSlotDetailed('wrong-password', slot);
   check('Wrong password -> null (no throw)', wrong === null);
 });
+
+await step('Capacity encoding', async () => {
+  const tiny = await measureCapacity({ v: 'ç' });
+  check('Counts UTF-8 bytes when raw JSON is smaller', tiny.used === 10);
+  const data = { cookies: ['x'.repeat(10000)], history: ['url'], passwords: ['pw'], notes: ['note'] };
+  const stream = new Blob([JSON.stringify(data)]).stream().pipeThrough(new CompressionStream('gzip'));
+  const expected = (await new Response(stream).arrayBuffer()).byteLength;
+  const { used, groups } = await measureCapacity(data);
+  check('Measures compressed payload without padding', used === expected);
+  const sizes = Object.fromEntries(groups.map(({ field, bytes }) => [field, bytes]));
+  check('Reports standalone group estimates', sizes.cookies > sizes.history && sizes.cookies < 10000 &&
+    sizes.history > sizes.passwords && sizes.passwords > 0 && sizes.other > 0);
+  for (const size of [0, CONTAINER_SIZE - 1, 3 * CONTAINER_SIZE, 8 * CONTAINER_SIZE, String(CONTAINER_SIZE)]) {
+    check(`Rejects unsupported size ${size}`, !validContainerSize(size));
+  }
+  const rejected = await createContainer('real', {}, 'decoy', {}, { slotSize: SLOT_SIZE * 3 })
+    .then(() => false, (err) => err instanceof RangeError);
+  check('Cannot generate an unsupported container', rejected);
+});
+
+for (const slotSize of [1048576, 2097152, 4194304]) {
+  await step(`Slot boundaries ${slotSize}`, async () => {
+    // Exercise the raw format for deterministic, byte-exact capacity boundaries.
+    const original = globalThis.CompressionStream;
+    try {
+      globalThis.CompressionStream = undefined;
+      const limit = slotSize - 68;
+      const full = { v: 'a'.repeat(limit - 8) };
+      const capacity = await measureCapacity(full, slotSize);
+      check(`Exact capacity ${slotSize}`, capacity.used === limit && capacity.limit === limit);
+      const container = await createContainer('real', full, 'decoy', sample, { slotSize });
+      check(`Container length ${slotSize}`, container.length === 2 * slotSize && validContainerSize(container.length));
+      const opened = await openContainer(container, 'real');
+      check(`Full slot opens ${slotSize}`, opened?.slot === 'real' && opened.data.v === full.v);
+      const overflow = await updateContainerSlot(container, 'real', 'real', { v: full.v + 'b' })
+        .then(() => false, (err) => /capacity exceeded/i.test(err.message));
+      check(`One extra byte rejected ${slotSize}`, overflow);
+      const updated = await updateContainerSlot(container, 'decoy', 'decoy', full);
+      check(`Decoy update preserves real ${slotSize}`, updated.subarray(0, slotSize).every((b, i) => b === container[i]));
+      const shredded = shredRealSlot(updated);
+      check(`Shred covers full real slot ${slotSize}`,
+        shredded.subarray(slotSize - 32, slotSize).some((b, i) => b !== updated[slotSize - 32 + i]));
+      const decoy = await openContainer(shredded, 'decoy');
+      check(`Full decoy survives shred ${slotSize}`, decoy?.slot === 'decoy' && decoy.data.v === full.v);
+    } finally {
+      globalThis.CompressionStream = original;
+      clearKeyCache();
+    }
+  });
+}
 
 await step('Legacy PBKDF2 compatibility', async () => {
   clearKeyCache();

@@ -13,7 +13,7 @@ trap 'kill $SERVER 2>/dev/null; kill $CPID 2>/dev/null' EXIT
 sleep 1
 
 FAIL=0
-for name in import kdf totp webauthn login autolock ghost; do
+for name in import kdf totp webauthn login autolock ghost backups; do
   PROFILE="$(mktemp -d /tmp/ks-chrome.XXXXXX)"
   "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$PROFILE" \
     --remote-debugging-port=0 "http://127.0.0.1:8765/dev/${name}-tests.html" >/dev/null 2>&1 &
@@ -27,7 +27,7 @@ for name in import kdf totp webauthn login autolock ghost; do
   echo "===== $name ====="
   if [ -s "$RES/$name.txt" ]; then
     cat "$RES/$name.txt"; echo
-    head -n1 "$RES/$name.txt" | grep -Eq '^([0-9]+)/\1 PASSED' || FAIL=1
+    awk -F'[/ ]' 'NR == 1 { exit !($1 > 0 && $1 == $2 && $3 == "PASSED") }' "$RES/$name.txt" || FAIL=1
   else
     echo "NO RESULT (timeout)"; FAIL=1
   fi

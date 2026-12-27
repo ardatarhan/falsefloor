@@ -7,7 +7,7 @@ import {
   setTabBadges,
   syncWidgets,
 } from './widgets.js';
-import { base64ToBytes, bytesToBase64, generateId, generatePasskey, generatePassword } from './crypto.js';
+import { base64ToBytes, bytesToBase64, generateId, generatePasskey, generatePassword, validContainerSize } from './crypto.js';
 import { api } from './storage.js';
 import { generateTotp, parseOtpAuthUri } from './totp.js';
 
@@ -205,6 +205,7 @@ function showView(name) {
   $('view-restore').classList.toggle('hidden', name !== 'restore');
   if (name !== 'vault') {
     vaultData = null;
+    clearStoragePanel();
     closeModal();
   }
   $('view-setup').classList.toggle('hidden', name !== 'setup');
@@ -227,6 +228,7 @@ function formatStorageLabel(st) {
 
 function updateStatsStrip() {
   if (!vaultData) return;
+  refreshCapacity();
   setTabBadges({
     passwords: (vaultData.passwords || []).length,
     cookies: (vaultData.cookies || []).length,
@@ -459,6 +461,7 @@ async function refreshState(successMessage = '') {
 
   if (!res.unlocked) {
     showView('lock');
+    $('btn-lock-backups').classList.toggle('hidden', !storageInfo?.managedBackups);
     $('unlock-password').value = '';
     $('unlock-error').classList.add('hidden');
     setTimeout(() => $('unlock-password').focus(), 40);
@@ -1085,6 +1088,7 @@ function renderTotpList() {
           const res = await sendMsg({ type: 'DELETE_TOTP', id: item.id });
           if (res.ok) {
             vaultData = res.data;
+            refreshCapacity();
             renderTotpList();
             showToast('2FA entry deleted');
           }
@@ -1153,6 +1157,7 @@ function openManualTotpModal() {
           return false;
         }
         vaultData = res.data;
+        refreshCapacity();
         renderTotpList();
         showToast('2FA added');
       } catch (err) {
@@ -1209,6 +1214,11 @@ function openModal(title, fieldsHtmlBuilder, onSubmit) {
 
 function closeModal() {
   $('modal-overlay').classList.add('hidden');
+  if (storageOpener) {
+    $('view-lock').inert = $('view-vault').inert = false;
+    storageOpener.focus();
+    storageOpener = null;
+  }
   $('modal-form').onsubmit = null;
   $('modal-form').textContent = '';
 }
@@ -1219,6 +1229,7 @@ function createFormField(labelText, name, value = '', type = 'text', placeholder
   const lbl = document.createElement('label');
   lbl.textContent = labelText;
   const el = type === 'textarea' ? document.createElement('textarea') : document.createElement('input');
+  lbl.htmlFor = el.id = `modal-field-${name}`;
   if (type !== 'textarea') el.type = type;
   el.name = name;
   el.value = value || '';
@@ -1450,6 +1461,7 @@ $('form-unlock').addEventListener('submit', async (e) => {
     }
 
     vaultData = res.data;
+    $('unlock-password').value = '';
     if (res.liveStats) liveStats = res.liveStats;
     showView('vault');
     renderAll();
@@ -1486,6 +1498,7 @@ $('btn-unlock-bio').addEventListener('click', async () => {
       return;
     }
     vaultData = res.data;
+    $('unlock-password').value = '';
     if (res.liveStats) liveStats = res.liveStats;
     showView('vault');
     renderAll();
@@ -1688,6 +1701,7 @@ document.querySelectorAll('.tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     closeFloating();
     currentTab = tabBtn.dataset.tab;
+    if (currentTab === 'settings' && vaultData) refreshCapacity(true);
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
     document.querySelectorAll('.pane').forEach((p) => {
       p.classList.toggle('hidden', p.id !== `tab-${currentTab}`);
@@ -2017,6 +2031,220 @@ $('btn-setup-import').addEventListener('click', triggerImportVault);
 $('btn-lock-import').addEventListener('click', triggerImportVault);
 $('btn-restore-file').addEventListener('click', triggerImportVault);
 
+const MIB = 1024 * 1024;
+let capacityRequest = 0;
+let backupRequest = 0;
+let storageOpener = null;
+
+$('modal-overlay').addEventListener('keydown', event => {
+  if (storageOpener && event.key === 'Escape') {
+    event.preventDefault();
+    closeModal();
+  }
+});
+
+function backupWarning(message) {
+  $('backup-warning').textContent = message || '';
+  $('backup-warning').classList.toggle('hidden', !message);
+}
+
+function clearStoragePanel() {
+  capacityRequest++;
+  backupRequest++;
+  $('capacity-summary').textContent = '';
+  $('capacity-detail').textContent = '';
+  $('capacity-meter').classList.add('hidden');
+  $('capacity-groups').textContent = '';
+  $('managed-backups').classList.add('hidden');
+  $('purge-backups').checked = false;
+  $('purge-backups').disabled = true;
+  $('btn-grow-vault').classList.add('hidden');
+  $('btn-grow-vault').onclick = null;
+  backupWarning('');
+}
+
+async function refreshCapacity(refreshPolicy = false) {
+  const request = ++capacityRequest;
+  const res = await sendMsg({ type: 'GET_CAPACITY' });
+  if (request !== capacityRequest || !vaultData) return;
+  const summary = $('capacity-summary');
+  if (!res.ok) {
+    clearStoragePanel();
+    summary.textContent = 'Usage unavailable';
+    $('capacity-detail').textContent = res.error || summary.textContent;
+    return;
+  }
+
+  const { used, limit, groups, size, managedBackups, canGrow } = res;
+  const percent = Math.floor(100 * used / limit);
+  const warning = percent >= 95 ? 'Critical' : percent >= 80 ? 'Low space' : 'Vault';
+  summary.dataset.level = percent >= 95 ? 'critical' : percent >= 80 ? 'high' : 'normal';
+  const usage = `${used.toLocaleString()} / ${limit.toLocaleString()} bytes`;
+  summary.textContent = `${warning} · ${percent}% used · ${usage}`;
+  const meter = $('capacity-meter');
+  meter.max = limit;
+  meter.value = Math.min(used, limit);
+  meter.dataset.level = summary.dataset.level;
+  meter.classList.remove('hidden');
+  const remaining = `${Math.abs(limit - used).toLocaleString()} bytes ${used > limit ? 'over capacity' : 'free'}`;
+  $('capacity-detail').textContent = `${percent}% used · ${remaining}`;
+  const labels = { cookies: 'Cookies', history: 'History', passwords: 'Passwords', other: 'Other' };
+  $('capacity-groups').textContent = 'Estimated bytes: ' + groups.map(({ field, bytes }) =>
+    `${labels[field]} ${bytes.toLocaleString()}`).join(' · ');
+  const grow = $('btn-grow-vault');
+  grow.classList.toggle('hidden', !canGrow);
+  grow.onclick = canGrow ? () => openGrowth(size) : null;
+  $('managed-backups').classList.toggle('hidden', !managedBackups);
+  if (!managedBackups) {
+    backupWarning('Managed backups are unavailable. Use Export .vault for a personal copy.');
+  } else if (currentTab === 'settings' && (refreshPolicy || $('purge-backups').disabled)) {
+    loadBackupPolicy();
+  }
+}
+
+async function loadBackupPolicy() {
+  const request = ++backupRequest;
+  const toggle = $('purge-backups');
+  toggle.disabled = true;
+  const res = await sendMsg({ type: 'GET_BACKUPS' });
+  if (request !== backupRequest || !vaultData) return;
+  backupWarning(res.ok ? res.warning : res.error || 'Could not load backups.');
+  if (res.ok) {
+    toggle.checked = res.purgeOnPanic;
+    toggle.disabled = false;
+  }
+}
+
+$('purge-backups').addEventListener('change', ({target}) => {
+  const requested = target.checked;
+  target.checked = !requested;
+  const option = new Option(requested ? 'Delete managed backups' : 'Keep managed backups', String(requested));
+  storageDialog('Change panic policy',
+    requested ? 'A panic wipe will also remove managed copies. Exported files are not affected.'
+      : 'Keeping backups lets someone with an old password and any required device key recover wiped data.',
+    'On panic', 'policy', [option],
+    {realPassword:'Primary password', decoyPassword:'Secondary password'}, async form => {
+      const {realPassword, decoyPassword} = form.elements;
+      const pending = sendMsg({type:'SET_BACKUP_POLICY', purgeOnPanic:requested,
+        realPassword:realPassword.value, decoyPassword:decoyPassword.value});
+      realPassword.value = decoyPassword.value = '';
+      const result = await pending;
+      if (!result.ok) {
+        showToast(result.error || 'Could not save backup policy', 6000);
+        return false;
+      }
+      target.checked = requested;
+      showToast('Backup policy saved');
+    });
+});
+
+$('btn-create-backup').addEventListener('click', async ({ target }) => {
+  target.disabled = true;
+  const res = await sendMsg({ type: 'CREATE_BACKUP' });
+  target.disabled = false;
+  if (!vaultData) return;
+  showToast(res.warning || (res.ok ? 'Encrypted backup created' : res.error || 'Backup failed'), 5000);
+  loadBackupPolicy();
+});
+
+function storageDialog(title, description, label, name, choices, passwords, submit) {
+  storageOpener = document.activeElement;
+  $('view-lock').inert = $('view-vault').inert = true;
+  openModal(title, form => {
+    const note = document.createElement('p');
+    note.className = 'row-desc';
+    note.textContent = description;
+    const select = document.createElement('select');
+    select.name = name;
+    select.setAttribute('aria-label', label);
+    select.required = true;
+    select.append(...choices);
+    form.append(note, select);
+    for (const [field, text] of Object.entries(passwords)) {
+      form.append(createFormField(text, field, '', 'password', '', true));
+    }
+  }, submit);
+  const form = $('modal-form');
+  form.querySelector('button[type="submit"]').textContent = title;
+  form.elements[name].focus();
+}
+
+async function openBackups({ currentTarget }) {
+  const mode = storageInfo.mode;
+  currentTarget.disabled = true;
+  const res = await sendMsg({ type: 'GET_BACKUPS' });
+  currentTarget.disabled = false;
+  if (currentTarget.closest('.hidden') || !$('modal-overlay').classList.contains('hidden')) return;
+  currentTarget.focus();
+  if (!res.ok) return showToast(res.error || 'Could not load backups', 6000);
+  if (!res.items.length) return showToast(res.warning || 'No managed backups yet', 6000);
+  const choices = res.items.map(item => {
+    const text = `${new Date(item.createdAt).toLocaleString()} · ${item.kind} · ${item.size / MIB} MiB`;
+    const option = new Option(item.valid ? text : `Unavailable · ${text}`, item.id);
+    option.disabled = !item.valid;
+    return option;
+  });
+  const first = choices.find(option => !option.disabled);
+  if (!first) return showToast(res.warning || 'No usable backups. Check file integrity and device binding.', 6000);
+  first.selected = true;
+  storageDialog('Restore backup',
+    [res.warning, 'Use the original backup password. Device-bound copies also need the matching key on this device. A safety copy is saved before replacement.'].filter(Boolean).join(' '),
+    'Encrypted backup', 'backup', choices, { password: 'Backup password' }, async form => {
+      const { password, backup } = form.elements;
+      const storage = await currentStorage();
+      if (!storage || !password.isConnected) return false;
+      if (storage.mode !== mode || !storage.revision || !storage.managedBackups) {
+        showToast('Storage changed. Reopen backups.', 6000);
+        return false;
+      }
+      if (!confirm(`Replace the entire vault with ${backup.selectedOptions[0].text}? This locks the vault and replaces all current data.`)) {
+        password.value = '';
+        return false;
+      }
+      const pending = sendMsg({
+        type: 'RESTORE_BACKUP', id: backup.value, password: password.value,
+        confirm: true, expectedRevision: storage.revision, mode,
+      });
+      password.value = '';
+      const result = await pending;
+      if (!result.ok) {
+        showToast(result.error || 'Restore failed', 6000);
+        return false;
+      }
+      showView('lock');
+      await refreshState(result.warning || 'Backup restored. Unlock with the backup password.');
+    });
+}
+
+$('btn-lock-backups').addEventListener('click', openBackups);
+$('btn-backups').addEventListener('click', openBackups);
+
+function openGrowth(size) {
+  const choices = [4, 8].filter(n => n * MIB > size).map(n => new Option(`${n} MiB`, String(n * MIB)));
+  storageDialog('Expand vault',
+    'Choose a larger encrypted file. The size is visible on disk. Older versions cannot open it. A safety copy is saved first.',
+    'New encrypted file size', 'newSize', choices,
+    { realPassword: 'Primary password', decoyPassword: 'Secondary password' }, async form => {
+      const { newSize, realPassword, decoyPassword } = form.elements;
+      if (!confirm(`Expand the encrypted file to ${newSize.selectedOptions[0].text}? You cannot shrink it in place.`)) {
+        realPassword.value = decoyPassword.value = '';
+        return false;
+      }
+      const pending = sendMsg({
+        type: 'GROW_VAULT', size: Number(newSize.value), confirm: true,
+        realPassword: realPassword.value, decoyPassword: decoyPassword.value,
+      });
+      realPassword.value = decoyPassword.value = '';
+      const result = await pending;
+      if (!result.ok) {
+        showToast(result.error || 'Expansion failed', 6000);
+        return false;
+      }
+      if (vaultData) refreshCapacity(true);
+      showToast(result.warning || 'Vault expanded', 5000);
+    });
+}
+
 function confirmLocalVault() {
   return confirm('Native storage is unavailable. Create a separate vault in this browser profile? If you already have a vault on disk, cancel and reconnect native storage first.');
 }
@@ -2035,8 +2263,8 @@ $('file-import-input').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  if (file.size !== 2 * 1024 * 1024) {
-    showToast('Expected a 2 MiB vault backup');
+  if (!validContainerSize(file.size)) {
+    showToast('Expected a 2, 4 or 8 MiB vault backup');
     return;
   }
   openModal('Load encrypted backup', (form) => {
@@ -2051,6 +2279,7 @@ $('file-import-input').addEventListener('change', async (e) => {
     if (existing) {
       if (!confirm('Replace your current encrypted vault with this backup? This permanently overwrites the current vault.')) return false;
     } else if (storage.mode === 'local' && !confirmLocalVault()) return false;
+    input.value = '';
     const res = await sendMsg({
       type: 'IMPORT_VAULT', b64, password, confirm: existing,
       mode: storage.mode, expectedRevision: storage.revision,
@@ -2072,7 +2301,7 @@ async function resetVault() {
     await refreshState();
     return;
   }
-  if (!confirm('Permanently delete the current encrypted vault and return to setup?')) return;
+  if (!confirm('Permanently delete the current encrypted vault and its managed backups, then return to setup? Exported files are not deleted.')) return;
   const res = await sendMsg({ type: 'RESET_ALL', mode: storage.mode, expectedRevision: storage.revision });
   if (!res.ok) {
     showToast(res.error || 'Reset failed', 6000);

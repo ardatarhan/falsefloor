@@ -116,10 +116,10 @@ def _history_count(db):
         conn.close()
 
 
-def _prepare_vault(vault_dir):
+def _prepare_vault(vault_dir, size=CONTAINER_SIZE):
     os.makedirs(vault_dir, exist_ok=True)
     with open(os.path.join(vault_dir, "vault.bin"), "wb") as f:
-        f.write(b"\x00" * CONTAINER_SIZE)
+        f.truncate(size)
 
 
 def _spawn_fake_browser():
@@ -298,7 +298,7 @@ class ScopedWatchdogTests(unittest.TestCase):
     def test_watchdog_wipes_single_explicit_profile_only(self):
         with tempfile.TemporaryDirectory() as home:
             vault_dir = os.path.join(home, _vault_dir_name())
-            _prepare_vault(vault_dir)
+            _prepare_vault(vault_dir, 8388608)
 
             profiles_root = os.path.join(home, "ff_profiles")
             prof_target = os.path.join(profiles_root, "target.default")

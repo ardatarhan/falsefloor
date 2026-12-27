@@ -1,4 +1,9 @@
-import { base64ToBytes, bytesToBase64, CONTAINER_SIZE } from './crypto.js';
+import { base64ToBytes, bytesToBase64, CONTAINER_SIZE, validContainerSize } from './crypto.js';
+import {
+  revisionOf, backupCatalog, backupItem, backupKinds, validBackupId,
+  listLocalBackups, readLocalBackup, createLocalBackup, setLocalBackupPolicy,
+  purgeLocalOnPanic, resetLocalBackups,
+} from './backups.js';
 
 export const api = typeof browser !== 'undefined' ? browser : chrome;
 
@@ -10,15 +15,20 @@ const LEGACY_META_KEY = 'nullvault_meta';
 const NATIVE_CHUNK_SIZE = 262144; // 256 KB raw (~349 KB base64) — safely under 1 MB native messaging limit
 
 const BACKEND_PIN_KEY = 'nv_backend';
+const PENDING_PURGE = 'nv_pending_purge';
 const CONFLICT = 'Vault changed in another session. Lock and reopen it before saving.';
 
 function newTransactionId() {
   return crypto.randomUUID().replaceAll('-', '');
 }
 
-async function revisionOf(bytes) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+// Browser storage and IndexedDB cannot share a transaction. Keep local compare-and-set,
+// snapshot creation and destructive operations ordered across timers and UI requests.
+let localWrites = Promise.resolve();
+function localWrite(operation) {
+  const result = localWrites.then(operation);
+  localWrites = result.catch(() => {});
+  return result;
 }
 
 async function pinnedBackend() {
@@ -74,26 +84,36 @@ function checked(res) {
   return res;
 }
 
+async function finishLocalPanic() {
+  if ((await api.storage.local.get([PENDING_PURGE]))[PENDING_PURGE]) {
+    await purgeLocalOnPanic();
+    await api.storage.local.remove([PENDING_PURGE]);
+  }
+}
+
 async function readLocal() {
   const data = await api.storage.local.get([LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY]);
   const raw = data[LOCAL_CONTAINER_KEY] ?? data[LEGACY_CONTAINER_KEY];
   const bytes = raw == null ? null : base64ToBytes(raw);
   if (bytes && bytes.length !== CONTAINER_SIZE) throw new Error('Invalid browser vault. Refusing replacement.');
-  return {mode: 'local', bytes, revision: bytes ? await revisionOf(bytes) : null, protocol: 0};
+  return {mode: 'local', bytes, revision: bytes ? await revisionOf(bytes) : null, protocol: 0,
+    size:CONTAINER_SIZE, managedBackups:true};
 }
 
-async function readDisk(first) {
+async function readDisk(first, request) {
   const protocol = 'revision' in first ? 2 : 1;
+  const managedBackups = protocol === 2 && (request.cmd === 'backup_read' || first.managedBackups === true);
   if (first.exists === false) {
-    if (protocol === 2 && first.revision !== null) throw new Error(CONFLICT);
-    return {mode: 'native', bytes: null, revision: null, protocol};
+    if (request.cmd === 'backup_read' || (protocol === 2 && first.revision !== null)) throw new Error(CONFLICT);
+    return {mode: 'native', bytes: null, revision: null, protocol, size:CONTAINER_SIZE, managedBackups};
   }
-  const bytes = new Uint8Array(CONTAINER_SIZE);
-  for (let offset = 0; offset < CONTAINER_SIZE; offset += NATIVE_CHUNK_SIZE) {
-    const part = offset === 0 ? first : checked(await sendNative({
-      cmd: 'read_chunk', offset, length: NATIVE_CHUNK_SIZE,
-    }));
-    if (!part.exists || part.offset !== offset || part.totalSize !== CONTAINER_SIZE ||
+  const size = first.totalSize;
+  if (!validContainerSize(size) || (!managedBackups && size !== CONTAINER_SIZE) ||
+      (request.cmd === 'backup_read' && protocol !== 2)) throw new Error('Unsupported or invalid vault size or protocol.');
+  const bytes = new Uint8Array(size);
+  for (let offset = 0; offset < size; offset += NATIVE_CHUNK_SIZE) {
+    const part = offset === 0 ? first : checked(await sendNative({...request, offset}));
+    if (!part.exists || part.offset !== offset || part.totalSize !== size ||
         part.revision !== first.revision || !part.data) throw new Error(CONFLICT);
     const chunk = base64ToBytes(part.data);
     if (chunk.length !== NATIVE_CHUNK_SIZE) throw new Error('Incomplete vault read.');
@@ -101,7 +121,7 @@ async function readDisk(first) {
   }
   const revision = await revisionOf(bytes);
   if (protocol === 2 && revision !== first.revision) throw new Error(CONFLICT);
-  return {mode: 'native', bytes, revision, protocol};
+  return {mode: 'native', bytes, revision, protocol, size, managedBackups};
 }
 
 // A v1 ping deletes in-progress files. Probe with a read instead, including on upgrade.
@@ -112,14 +132,15 @@ export async function loadContainer(expected = null) {
   let snapshot;
   if (mode !== 'local') {
     let first;
+    const request = {cmd:'read_chunk', offset:0, length:NATIVE_CHUNK_SIZE};
     try {
-      first = await sendNative({cmd: 'read_chunk', offset: 0, length: NATIVE_CHUNK_SIZE});
+      first = await sendNative(request);
     } catch (error) {
       if (mode === 'native' || !/no such native application|not found|not installed|nativeMessaging unavailable|does not exist|not registered/i.test(error.message)) throw error;
       snapshot = await readLocal();
     }
     if (!snapshot) {
-      snapshot = await readDisk(checked(first));
+      snapshot = await readDisk(checked(first), request);
       if (!pin && !expected && !snapshot.bytes) {
         const local = await readLocal();
         if (local.bytes) snapshot = local;
@@ -142,10 +163,10 @@ export async function loadContainer(expected = null) {
 }
 
 export async function getStorageStatus() {
-  const {mode, revision, protocol} = await loadContainer();
+  const {mode, revision, protocol, size, managedBackups} = await loadContainer();
   const native = mode === 'native';
   return {
-    mode, revision, protocol, exists: revision !== null,
+    mode, revision, protocol, size, managedBackups, exists: revision !== null,
     vaultPath: native ? 'Local disk · vault.bin' : 'Browser Storage',
     platform: native ? 'native' : 'browser',
     warning: protocol === 1 ? 'Legacy host: use one browser at a time until the host is updated.' : null,
@@ -154,24 +175,39 @@ export async function getStorageStatus() {
 
 export async function saveContainer(bytes, {base, shredPrevious = false, deviceKeyAction = null,
   transactionId = newTransactionId(), requireNative = false} = {}) {
-  if (!base || bytes?.length !== CONTAINER_SIZE) throw new Error('Missing vault snapshot or invalid size.');
-  const {mode, protocol, revision: expectedRevision} = base;
+  const size = bytes?.length;
+  if (!base || !validContainerSize(size) || (size !== CONTAINER_SIZE &&
+      (base.mode !== 'native' || base.protocol !== 2 || !base.managedBackups))) {
+    throw new Error('Missing vault snapshot or invalid size.');
+  }
+  const {mode, protocol, revision: expectedRevision, managedBackups} = base;
   const revision = await revisionOf(bytes);
   if (mode === 'local') {
     if (requireNative || deviceKeyAction) throw new Error('Disk storage required.');
-    await loadContainer(base);
-    await api.storage.local.set({[LOCAL_CONTAINER_KEY]: bytesToBase64(bytes), [BACKEND_PIN_KEY]: mode});
-    await api.storage.local.remove([LEGACY_CONTAINER_KEY]).catch(() => {});
+    await localWrite(async () => {
+      await loadContainer(base);
+      const update = {[LOCAL_CONTAINER_KEY]: bytesToBase64(bytes), [BACKEND_PIN_KEY]: mode};
+      // Publish the replacement and cleanup obligation together. An unavailable
+      // IndexedDB must neither prevent panic nor allow old backups to be restored.
+      if (shredPrevious) update[PENDING_PURGE] = true;
+      await api.storage.local.set(update);
+      if (shredPrevious) await finishLocalPanic().catch(() => {
+        // The durable marker forces a retry before any backup access.
+      });
+      await api.storage.local.remove([LEGACY_CONTAINER_KEY]).catch(() => {});
+    });
   } else if (mode === 'native') {
+    const pin = await pinnedBackend();
+    if (pin && pin !== mode) throw new Error(CONFLICT);
     // v1 has no atomic CAS. Verify the baseline before upload and read back after commit.
     if (protocol === 1) await loadContainer(base);
     const tx = protocol === 2 ? {transactionId} : {};
     try {
-      for (let offset = 0; offset < CONTAINER_SIZE; offset += NATIVE_CHUNK_SIZE) {
-        checked(await sendNative({cmd: 'write_chunk', ...tx, offset,
+      for (let offset = 0; offset < size; offset += NATIVE_CHUNK_SIZE) {
+        checked(await sendNative({cmd: 'write_chunk', ...tx, offset, totalSize:size,
           data: bytesToBase64(bytes.subarray(offset, offset + NATIVE_CHUNK_SIZE))}));
       }
-      const result = checked(await sendNative({cmd: 'write_commit', ...tx, expectedRevision,
+      const result = checked(await sendNative({cmd: 'write_commit', ...tx, expectedRevision, totalSize:size,
         shredFirst: shredPrevious, deviceKeyAction}));
       if (protocol === 2 && result.revision !== revision) throw new Error(CONFLICT);
     } catch (error) {
@@ -183,17 +219,72 @@ export async function saveContainer(bytes, {base, shredPrevious = false, deviceK
   } else {
     throw new Error('Unknown storage backend.');
   }
-  return {mode, protocol, revision};
+  return {mode, protocol, revision, size, managedBackups};
+}
+
+async function backupBackend(base) {
+  if (!base?.managedBackups || !base.revision ||
+      !((base.mode === 'local' && base.protocol === 0) || (base.mode === 'native' && base.protocol === 2))) {
+    throw new Error('Managed backups unavailable. Update the native host for disk backups.');
+  }
+  if (await pinnedBackend() !== base.mode) throw new Error(CONFLICT);
+  if (base.mode === 'local') await finishLocalPanic();
+  return base.mode;
+}
+
+export async function listBackups(base) {
+  if (await backupBackend(base) === 'local') return listLocalBackups();
+  return backupCatalog(checked(await sendNative({cmd:'backup_list'})));
+}
+
+export async function createBackup(base, kind, protectId) {
+  if (!backupKinds.includes(kind)) throw new Error('Invalid backup kind.');
+  if (protectId !== undefined && (kind !== 'safety' || !validBackupId(protectId))) {
+    throw new Error('Invalid recovery snapshot.');
+  }
+  if (await backupBackend(base) === 'local') {
+    return localWrite(async () => createLocalBackup(await loadContainer(base), kind, protectId));
+  }
+  const response = checked(await sendNative({cmd:'backup_create', kind, expectedRevision:base.revision,
+    ...(protectId && {protectId})}));
+  const item = backupItem(response.item);
+  if (!item.valid || item.kind !== kind || (kind !== 'daily' && item.revision !== base.revision)) {
+    throw new Error('Backup verification failed.');
+  }
+  return item;
+}
+
+export async function readBackup(base, id) {
+  if (!validBackupId(id)) throw new Error('Invalid backup ID.');
+  if (await backupBackend(base) === 'local') return readLocalBackup(id);
+  const request = {cmd:'backup_read', id, offset:0, length:NATIVE_CHUNK_SIZE};
+  return (await readDisk(checked(await sendNative(request)), request)).bytes;
+}
+
+export async function setBackupPolicy(base, purgeOnPanic) {
+  if (typeof purgeOnPanic !== 'boolean') throw new Error('Invalid backup policy.');
+  if (await backupBackend(base) === 'local') {
+    return localWrite(async () => {
+      await backupBackend(base);
+      await setLocalBackupPolicy(purgeOnPanic);
+    });
+  }
+  checked(await sendNative({cmd:'backup_policy', purgeOnPanic}));
 }
 
 export async function destroyAllContainers(base) {
+  return localWrite(() => resetContainers(base));
+}
+
+async function resetContainers(base) {
   const current = await loadContainer(base);
   if (!current.bytes) throw new Error('No vault to reset.');
   const keys = [LOCAL_STATE_KEY, LEGACY_META_KEY, BACKEND_PIN_KEY];
   if (current.mode === 'native') {
     checked(await sendNative({cmd: 'shred_delete', expectedRevision: current.revision}));
   } else {
-    keys.push(LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY);
+    await resetLocalBackups();
+    keys.push(LOCAL_CONTAINER_KEY, LEGACY_CONTAINER_KEY, PENDING_PURGE);
   }
   await api.storage.local.remove(keys);
 }

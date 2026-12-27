@@ -2,7 +2,7 @@
 // Fakes the WebExtension API so popup.html can be rendered & screenshotted in a normal page.
 (function () {
   const params = new URLSearchParams(location.search);
-  const state = params.get('state') || 'vault';
+  let state = params.get('state') || 'vault';
   const empty = params.get('empty') === '1';
   const now = Date.now();
   const day = 86400000;
@@ -38,6 +38,31 @@
     settings: { settingsVersion: 3, autoLockMinutes: 30, lockOnSleepEnabled: true, clipboardClearSeconds: 20, maxFailedAttempts: 3, historyVaultEnabled: true, cookieVaultEnabled: true, panicWipeRealVault: true, panicWipeBrowserData: true },
   };
 
+  // Preview regression checks: ?check=storage&usage=95&tab=settings
+  if (params.get('check') === 'storage') {
+    window.addEventListener('load', () => setTimeout(() => {
+      const meter = document.getElementById('capacity-summary');
+      console.assert(meter?.textContent.includes('95%') && meter.textContent.includes('Critical'), 'Critical capacity warning missing');
+      document.getElementById('btn-backups')?.click();
+      setTimeout(() => {
+        const form = document.getElementById('modal-form');
+        console.assert(form.elements.backup?.selectedOptions[0]?.disabled === false, 'No recoverable copy selected');
+        console.assert(form.elements.password?.type === 'password' && !form.checkValidity(), 'Restore must require a masked password');
+      }, 100);
+    }, 1000));
+  }
+
+  const mib = 1024 * 1024;
+  let size = 2 * mib;
+  let purgeOnPanic = true;
+  const managedBackups = !params.has('legacy');
+  const revision = '0'.repeat(64);
+  const items = [];
+  function snapshot(kind) {
+    items.unshift({ id: String(items.length), kind, createdAt: Date.now(), size, valid: true, revision });
+  }
+  snapshot('daily');
+
   function respond(msg) {
     switch (msg.type) {
       case 'GET_STATUS':
@@ -45,15 +70,48 @@
           ok: true,
           initialized: state !== 'setup',
           unlocked: state === 'vault',
-          storage: { mode: 'native', vaultPath: '~/.nullvault/vault.bin', platform: 'Darwin', exists: state !== 'setup', revision: state === 'setup' ? null : '0'.repeat(64) },
+          storage: { mode: 'native', vaultPath: '~/.nullvault/vault.bin', platform: 'Darwin', exists: state !== 'setup', revision: state === 'setup' ? null : revision, size, managedBackups },
           biometrics: { available: true, enrolled: true, label: 'Touch ID' },
           deviceBind: { available: true, enabled: params.get('bound') === '1' },
           liveStats: { browserCookies: 374, browserHistory: 274 },
           data: state === 'vault' ? data : null,
         };
       case 'UNLOCK':
+        if (msg.password !== 'wrong') state = 'vault';
         if (msg.password === 'wrong') return { ok: false, error: 'Incorrect password. Try again.' };
         return { ok: true, data, restoredCookies: 0, restoredHistory: 0 };
+      case 'LOCK':
+        state = 'lock';
+        return { ok: true };
+      case 'GET_CAPACITY': {
+        const limit = size / 2 - 64;
+        const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+        const used = Math.ceil(Number(params.get('usage')) * (mib - 64) / 100) || bytes(data);
+        const groups = ['cookies', 'history', 'passwords'].map(field => ({ field, bytes: bytes(data[field]) }));
+        groups.push({ field: 'other', bytes: used - groups.reduce((sum, group) => sum + group.bytes, 0) });
+        return { ok: true, limit, used, groups, size, managedBackups, canGrow: managedBackups && size < 8 * mib };
+      }
+      case 'GET_BACKUPS':
+        return { ok: true, items, purgeOnPanic, warning: params.get('warning') };
+      case 'SET_BACKUP_POLICY':
+        purgeOnPanic = msg.purgeOnPanic;
+        return { ok: true };
+      case 'CREATE_BACKUP':
+        snapshot('manual');
+        return { ok: true };
+      case 'GROW_VAULT':
+        if (!msg.confirm || !msg.realPassword || !msg.decoyPassword || [msg.realPassword, msg.decoyPassword].includes('wrong')) return { ok: false, error: 'Check both passwords.' };
+        snapshot('safety');
+        size = msg.size;
+        return { ok: true };
+      case 'RESTORE_BACKUP': {
+        const item = items.find(entry => entry.id === msg.id);
+        if (!item || !msg.confirm || msg.mode !== 'native' || msg.expectedRevision !== revision || !msg.password || msg.password === 'wrong') return { ok: false, error: 'Could not restore backup.' };
+        snapshot('safety');
+        size = item.size;
+        state = 'lock';
+        return { ok: true };
+      }
       case 'SAVE_DATA':
         if (JSON.stringify(data[msg.field]) !== JSON.stringify(msg.before)) {
           return { ok: false, error: 'Vault changed. Reload and try again.' };

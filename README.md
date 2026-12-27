@@ -4,7 +4,7 @@
 
 <h1 align="center">Falsefloor</h1>
 
-**Falsefloor** is a zero-network, local-only browser vault extension (Firefox MV3 & Chromium MV3) with a cross-platform Native Messaging Host for macOS, Windows, and Linux. It stores passwords, RFC 6238 TOTP 2FA codes, ES256 passkeys, secure notes, encrypted bookmarks, browser cookies/sessions, and browsing history inside a single fixed-size **2 MB dual-slot encrypted container** (`vault.bin`) inspired by VeraCrypt's hidden volumes.
+**Falsefloor** is a zero-network, local-only browser vault extension (Firefox MV3 & Chromium MV3) with a cross-platform Native Messaging Host for macOS, Windows, and Linux. It stores passwords, RFC 6238 TOTP 2FA codes, ES256 passkeys, secure notes, encrypted bookmarks, browser cookies/sessions, and browsing history in a **dual-slot encrypted container** (`vault.bin`).
 
 | Lock Screen (Secure Enclave + Touch ID) | Vault & Active Site Match | Security & Device Binding |
 | :---: | :---: | :---: |
@@ -15,9 +15,8 @@
 ## Key Features
 
 - **Zero-Network by Construction:** Extension pages enforce `connect-src 'none'` in CSP, load zero external resources, and register zero persistent `content_scripts`. All cryptography, favicons, brand icons, and QR scanning happen strictly on-device.
-- **VeraCrypt-Style 2 MB Dual-Slot Container (`vault.bin`):**
-  - **Slot A (1 MB):** Real vault, CSPRNG random-padded to full slot size.
-  - **Slot B (1 MB):** Secondary / duress vault, cryptographically indistinguishable from Slot A on disk and evaluated in constant parallel time on every unlock.
+- **Dual-slot container (`vault.bin`):**
+  - Both halves use the same format, random padding and parallel unlock checks. A new 2 MiB file allocates 1 MiB per half, including encryption overhead.
   - **Hybrid Self-Destruct:** Entering the secondary password or exceeding the failed-attempt limit (tracked in a tamper-resistant disk `.state` file) overwrites Slot A (3-pass shred + `fsync` on disk) and opens the secondary vault with zero visual hint.
 - **Modern Cryptography:**
   - **Argon2id** (`t=3`, `m=64 MiB`, `p=1`, 32-byte key) via unmodified vendored WebAssembly (`hash-wasm@4.13.0`, zero `eval`) + **AES-256-GCM** with fresh random 32-byte salt and 12-byte IV, transparent Gzip compression, and in-RAM session key caching (~1–3 ms autosaves).
@@ -87,6 +86,14 @@ python3 scripts/build.py
 Outputs:
 - `dist/chrome/` & `dist/falsefloor-chrome.zip` — Chrome, Edge, Brave, Opera
 - `dist/firefox/` & `dist/falsefloor-firefox.xpi` — Firefox 115+
+
+### Backups and capacity (1.11)
+
+- Under Settings, review the active vault's encoded payload and available space. Categories are estimates: compressing records together changes the result. Warnings begin at 80% and 95%.
+- Update the extension **and host** on every browser sharing the file before expanding. Choose a 4 or 8 MiB disk container, confirm and enter both passwords. The vault does not grow automatically. Older clients cannot open expanded files. Browser-only vaults remain 2 MiB.
+- While the browser runs, the extension periodically checks for a daily snapshot of the last committed encrypted file. The first snapshot of a UTC day is kept, not every change. Make a manual backup after important changes. The seven latest daily snapshots, seven manual copies and seven safety copies are retained separately.
+- Restore requires the password from the backup and the matching device key if bound. It replaces both halves, including their passwords and the previous size. A safety snapshot is required before replacing an existing file or expanding it. Verify the restored vault before relying on it. Old snapshots can become unusable after changing device binding.
+- Panic wipes remove managed backups by default. Changing this policy requires both passwords. Choosing to keep them allows recovery but weakens panic protection. Copies you exported yourself are outside this policy. Local snapshots do not protect against disk loss, profile removal or extension removal: keep an independent encrypted copy.
 
 ### 2. Install the Native Messaging Host (Recommended)
 
