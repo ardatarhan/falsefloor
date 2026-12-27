@@ -1209,6 +1209,10 @@ function renderAll({preserveDrafts = false} = {}) {
   } else {
     renderSettings();
     refreshGenerator();
+    if (location.hash === '#settings') {
+      document.body.classList.add('settings-window');
+      document.querySelector('.tab[data-tab="settings"]').click();
+    }
   }
 }
 
@@ -2442,7 +2446,7 @@ $('btn-ghost-burn').addEventListener('click', async () => {
 $('btn-import-external').addEventListener('click', openImportWindow);
 $('btn-menu-import').addEventListener('click', openImportWindow);
 
-async function openManager(route = 'home') {
+async function openManager(route = 'library') {
   await api.tabs.create({url:api.runtime.getURL('src/manager.html') + '#' + route});
   window.close();
 }

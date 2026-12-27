@@ -11,16 +11,23 @@
   <link rel="stylesheet" href="manager-home.css">
   <link rel="stylesheet" href="manager-generator.css">
   <link rel="stylesheet" href="manager-security.css">
+  <link rel="stylesheet" href="manager-backups.css">
+  <link rel="stylesheet" href="manager-archive.css">
   <script type="module" src="manager.js"></script>
 </head>
 <body>
   <div id="shell" hidden>
     <aside>
-      <div class="brand"><img alt="" src="../icons/icon48.png" width="34" height="34">Falsefloor</div>
+      <div class="brand"><span>Falsefloor</span></div>
       <nav id="pages"></nav>
       <div id="actions"></div>
     </aside>
-    <main tabindex="-1"></main>
+    <div class="workspace">
+      <header id="command-bar">
+        <label class="vault-query"><input type="search" id="vault-search" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+      </header>
+      <main tabindex="-1"></main>
+    </div>
   </div>
   <section id="gate" role="status"><img alt="Falsefloor" src="../icons/icon128.png" width="64" height="64"><progress></progress></section>
   <dialog aria-labelledby="dialog-title"></dialog>

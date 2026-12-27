@@ -1,0 +1,79 @@
+.archive-banner, .archive-day, .archive-action, .archive-controls, .archive-remaining {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.archive-banner {
+  min-height: 148px;
+  align-items: flex-end;
+  gap: 16px;
+  padding: clamp(18px, 3vw, 28px);
+  border: 1px solid #ffffff18;
+  border-radius: 18px;
+}
+.archive-banner > svg {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  padding: 11px;
+  border-radius: 14px;
+  border: 1px solid #ffffff24;
+  background: #141518cc;
+  color: var(--accent);
+}
+.archive-banner h1 { line-height: 1.4; }
+.archive-banner p { margin-top: 4px; font-size: .94rem; }
+.archive-day { margin-block: 24px 12px; color: var(--muted); font-size: 1rem; }
+.archive-day svg { color: var(--accent); }
+.archive-list, .archive-empty {
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  margin: 0;
+}
+.archive-banner + :is(.archive-list, .archive-empty) { margin-top: 20px; }
+.archive-empty {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 56px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+.archive-empty svg { width: 32px; height: 32px; color: var(--accent); }
+.archive-list { container-type: inline-size; list-style: none; padding: 0 clamp(14px, 2vw, 22px); }
+.archive-list > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding-block: 16px;
+}
+.archive-list > li + li { border-top: 1px solid var(--line); }
+.archive-event > svg {
+  width: 36px;
+  height: 36px;
+  padding: 9px;
+  border-radius: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.archive-event time { font-size: .9rem; font-variant-numeric: tabular-nums; }
+.archive-info { display: grid; gap: 4px; }
+.archive-title { overflow-wrap: anywhere; white-space: pre-wrap; }
+.archive-remaining { gap: 6px; color: var(--accent); }
+.archive-remaining svg { width: 14px; height: 14px; }
+.archive-action, .archive-controls { flex-wrap: wrap; }
+.archive-controls .archive-restore { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
+.archive-controls .danger { background: transparent; border-color: var(--line-2); }
+.archive-controls .danger:hover:not(:disabled) { background: var(--danger-soft); }
+@container (max-width: 46rem) {
+  .archive-list > .archive-entry { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .archive-controls { grid-column: 1 / -1; }
+  .archive-controls button { flex: 1 1 max-content; }
+}
+@container (max-width: 28rem) {
+  .archive-list > .archive-event { grid-template-columns: auto minmax(0, 1fr); row-gap: 5px; }
+  .archive-event time { grid-column: 2; }
+  .archive-event > svg { grid-row: span 2; }
+}

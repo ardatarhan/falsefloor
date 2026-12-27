@@ -1,5 +1,6 @@
 import {translator, locale} from './i18n.js';
 import {assess} from './health.js';
+import {icon, logo} from './manager-art.js';
 
 const t = translator({
   'Password health': ['Parola sağlığı','Passwortzustand','Santé des mots de passe','Salud de las contraseñas','Состояние паролей'],
@@ -56,9 +57,11 @@ function chooseEntry(ctx, ids, records, dates) {
 export function render(ctx) {
   const {root, data, ui:{el, button}} = ctx;
   const report = assess(data.passwords);
-  const summary = el('section', 'panel health-summary');
+  const summary = el('section', 'photo health-summary');
   const intro = el('div', 'stack');
-  intro.append(el('h2', '', t('Password health')), el('p', 'muted', t('Offline check · Touch ID entries excluded')));
+  const offline = el('p', 'health-offline', t('Offline check · Touch ID entries excluded'));
+  offline.prepend(icon('shield'));
+  intro.append(offline, el('h1', '', t('Password health')));
   if (report.score === null) {
     intro.append(el('p', '', t('No passwords to check')));
     summary.append(intro);
@@ -66,7 +69,9 @@ export function render(ctx) {
     return;
   }
   intro.append(el('p', '', t('Percentage of passwords that are neither weak nor reused.')));
-  summary.append(el('strong', 'metric', `${report.score}%`), intro);
+  const score = el('strong', 'health-score', `${report.score}%`);
+  score.style.setProperty('--score', `${report.score}%`);
+  summary.append(score, intro);
   const records = new Map();
   for (const item of data.passwords) if (!item.touchRequired) records.set(item.id, item);
   const dates = new Intl.DateTimeFormat(locale(), {dateStyle:'medium', timeStyle:'short'});
@@ -75,46 +80,47 @@ export function render(ctx) {
   const grid = el('div', 'health-grid');
   root.append(summary, grid);
 
-  function panel(title, count, description) {
-    const section = el('section', 'panel stack');
-    const heading = el('div', 'line spread');
-    heading.append(el('h3', '', title), el('span', 'badge', String(count)));
+  function panel(symbol, title, count, description) {
+    const section = el('section', 'panel health-panel');
+    const heading = el('div', 'health-heading');
+    heading.append(icon(count ? symbol : 'circle-check'), el('h2', '', title), el('span', 'badge', count.toLocaleString(locale())));
     section.append(heading);
     if (count) section.append(el('p', 'muted', description));
     return section;
   }
 
-  function issue(ids, title, description, dateLabel) {
-    const section = panel(title, ids.length, description);
+  function issue(ids, symbol, title, description, dateLabel) {
+    const section = panel(symbol, title, ids.length, description);
     for (const id of ids.slice(0, 3)) {
       const item = records.get(id);
-      const row = el('div', 'health-row');
-      const info = el('div');
+      const row = button('', () => open(id), 'health-row');
+      row.title = t('Open in library');
+      const info = el('span', 'health-info');
       info.append(el('strong', '', item.title || t('Untitled')));
       if (item.username) info.append(el('small', 'muted', item.username));
       if (dateLabel) info.append(el('small', 'muted', dateLabel(item, item.passwordChangedAt ?? item.createdAt)));
-      row.append(info, button(t('Open in library'), () => open(id)));
+      row.append(logo('passwords', item), info, icon('chevron-right'));
       section.append(row);
     }
     if (ids.length > 3) section.append(review(ids));
     grid.append(section);
   }
-  issue(report.due, t('Reminders due'), t('Change the password on the site first, then update the saved login.'),
+  issue(report.due, 'bell', t('Reminders due'), t('Change the password on the site first, then update the saved login.'),
     (item, changed) => t('Due: {date}', {date:dates.format(changed + item.reminderDays * 86400000)}));
-  issue(report.weak, t('Weak passwords'), t('Under 12 characters or a predictable pattern. Generate a longer password.'));
-  issue(report.reused, t('Reused passwords'), t('Multiple entries share a password. Use a unique password for each account.'));
-  issue(report.old, t('Old passwords'), t('Unchanged for at least 365 days. Review these accounts.'),
+  issue(report.weak, 'shield-alert', t('Weak passwords'), t('Under 12 characters or a predictable pattern. Generate a longer password.'));
+  issue(report.reused, 'repeat', t('Reused passwords'), t('Multiple entries share a password. Use a unique password for each account.'));
+  issue(report.old, 'history', t('Old passwords'), t('Unchanged for at least 365 days. Review these accounts.'),
     (_, changed) => t('Changed: {date}', {date:dates.format(changed)}));
 
-  const groups = panel(t('Exact duplicates'), report.duplicates.length, t('Matching title, URL, username and password.'));
+  const groups = panel('copy', t('Exact duplicates'), report.duplicates.length, t('Matching title, URL, username and password.'));
   for (const ids of report.duplicates) {
     const item = records.get(ids[0]);
     const row = el('div', 'health-row');
-    const info = el('div');
+    const info = el('div', 'health-info');
     info.append(el('strong', '', item.title || t('Untitled')), el('small', 'muted', [item.username, item.url].filter(Boolean).join(' · ')));
     const actions = el('div', 'line');
     actions.append(review(ids), button(t('Merge'), () => chooseEntry(ctx, ids, records, dates), 'primary'));
-    row.append(info, actions);
+    row.append(logo('passwords', item), info, actions);
     groups.append(row);
   }
   root.append(groups);

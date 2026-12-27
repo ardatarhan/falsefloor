@@ -1,14 +1,14 @@
 :root {
   color-scheme: dark;
-  --bg: #101115; --panel: #191b21; --raised: #21242c; --raised-2: #2e323c; --field: #101217;
+  --bg: #101113; --panel: #18191c; --raised: #202124; --raised-2: #2b2c31; --field: #121315;
   --text: #f5f4f1; --muted: #b2b6c1; --faint: #9197a6;
   --line: #dfe5f517; --line-2: #dfe5f52b;
-  --accent: #e6bf79; --accent-hover: #f6dba7; --accent-ink: #211707;
+  --accent: #e3c18c; --accent-hover: #f6dba7; --accent-ink: #211707;
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --accent-line: color-mix(in srgb, var(--accent) 35%, transparent);
   --warn: #e0a23a; --danger: #ff8986; --danger-soft: #ef53501f;
   --radius: 14px; --radius-sm: 8px;
-  --surface: linear-gradient(155deg, #ffffff08, transparent 62%) var(--panel);
+  --surface: var(--panel);
   --relief: inset 0 1px #ffffff08, 0 3px 9px #0002;
   font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   accent-color: var(--accent);
@@ -53,11 +53,28 @@ button.primary:hover:not(:disabled), #gate a:hover { background: var(--accent-ho
 .danger { color: var(--danger); }
 button.danger { background: var(--danger-soft); border-color: #ef535054; }
 button.danger:hover:not(:disabled) { border-color: var(--danger); }
-#shell { display: grid; grid-template-columns: 16rem minmax(0, 1fr); min-height: 100vh; }
+#shell { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 100vh; }
+.workspace { min-width: 0; }
+.glyph { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.service-logo { flex: none; width: 43px; height: 43px; display: inline-grid; place-items: center; border-radius: 30%; color: var(--accent); background: linear-gradient(145deg,#2c2e32,#18191c); box-shadow: inset 0 0 0 1px #ffffff10,0 3px 8px #0002; }
+.service-logo > * { width: 56%; height: 56%; }
+.photo { position: relative; isolation: isolate; color: #fff; background-color: #19191b; border-radius: 18px; }
+.photo::before { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit; z-index: -1; background: linear-gradient(5deg,#101113 3%,#10111399 45%,transparent), linear-gradient(100deg,#181715b0,transparent), url('art/mountain.jpg') center 46% / cover; filter: grayscale(1) sepia(.35); opacity: .84; }
+#command-bar { display: flex; align-items: center; gap: 16px; height: 76px; padding: 0 28px; border-bottom: 1px solid var(--line); }
+.vault-query { display: flex; align-items: center; flex: 1; min-width: 0; max-width: 530px; margin-right: auto; gap: 12px; padding: 10px 15px; color: var(--muted); background: #1a1b1e; border: 1px solid var(--line); border-radius: 11px; }
+.vault-query:focus-within { border-color: var(--accent); }
+#vault-search { border: none; outline: none; color: var(--text); padding: 0; background: none; }
+#command-bar button.primary { background: linear-gradient(120deg,var(--accent-hover),var(--accent)); padding: 11px 17px; }
+#command-bar button.primary:hover { background: var(--accent-hover); }
+@media (prefers-reduced-motion:no-preference) {
+  button { transition: background-color .15s, color .15s, border-color .15s; }
+  dialog[open] { animation: lift .16s ease-out; }
+  @keyframes lift { from { opacity: 0; transform: translateY(5px); } }
+}
 #shell > aside {
   position: sticky; top: 0; height: 100dvh; overflow: auto; padding: 26px 16px 18px;
   display: flex; flex-direction: column; gap: 26px;
-  background: linear-gradient(165deg, #ffffff05, transparent 50%) #15161b; border-right: 1px solid var(--line);
+  background: #131416; border-right: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 10px; padding-inline: 10px; font-size: 1.36rem; font-weight: 700; letter-spacing: -.04em; }
 #pages, #actions { display: grid; gap: 5px; }
@@ -67,7 +84,17 @@ button.danger:hover:not(:disabled) { border-color: var(--danger); }
 #shell > aside button[aria-current=page] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
 #shell > aside svg { width: 19px; height: 19px; flex: none; }
 kbd { margin-left: auto; padding: 1px 5px; min-width: 21px; text-align: center; font: 12px/1.4 monospace; color: var(--muted); border: 1px solid var(--line-2); border-radius: 5px; }
-main { margin-inline: auto; width: min(100%, 1260px); padding: clamp(22px, 4vw, 60px); display: flex; flex-direction: column; gap: 22px; outline: none !important; }
+#shell .brand .glyph { color: var(--accent); width: 29px; height: 29px; }
+#pages button[data-page=home] { margin-top: 12px; }
+#shell > aside button { padding-block: 10px; font-weight: 500; }
+main { margin-inline: auto; width: min(100%, 1260px); padding: 28px; display: flex; flex-direction: column; gap: 22px; outline: none !important; }
+main[data-page=library] { padding: 0; width: 100%; }
+@media (min-width:851px) and (max-width:1080px) {
+  #shell { grid-template-columns: 76px minmax(0,1fr); }
+  #shell > aside button { justify-content: center; padding-inline: 8px; }
+  #shell > aside :is(span,kbd) { display: none; }
+  .brand { padding: 0; justify-content: center; }
+}
 .panel { background: var(--surface); box-shadow: var(--relief); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(15px, 2vw, 24px); }
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); }
 .stack { display: flex; flex-direction: column; gap: 14px; }
@@ -91,7 +118,10 @@ dialog footer { justify-content: flex-end; padding-top: 15px; border-top: 1px so
   #shell { display: block; }
   #shell > aside { position: static; height: auto; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 12px; border: 0; border-bottom: 1px solid var(--line); }
   .brand { padding: 0; font-size: 1.1rem; gap: 6px; }
-  .brand img { width: 26px; height: 26px; }
+  #pages button[data-page=home] { margin-top: 0; }
+  #command-bar { padding: 0 14px; gap: 8px; height: 66px; }
+  .vault-query kbd { display: none; }
+  #command-bar button.primary { padding-inline: 10px; }
   #actions, #pages { display: flex; padding: 0; border: 0; margin: 0; }
   #pages { grid-column: 1/-1; grid-row: 2; overflow-x: auto; scrollbar-width: thin; padding: 5px; }
   #shell > aside button { padding: 9px; flex: none; gap: 7px; }

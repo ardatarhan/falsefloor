@@ -1,6 +1,7 @@
 import {locale, translator} from './i18n.js';
 import {assess} from './health.js';
 import {categories, categoryName} from './manager-archive.js';
+import {icon, logo} from './manager-art.js';
 
 const t = translator({
   'Customize home': ['Ana sayfayı özelleştir', 'Startseite anpassen', 'Personnaliser l’accueil', 'Personalizar inicio', 'Настроить главную'],
@@ -11,7 +12,7 @@ const t = translator({
   'Password reminders': ['Parola hatırlatıcıları', 'Passworterinnerungen', 'Rappels de mot de passe', 'Recordatorios de contraseñas', 'Напоминания о паролях'],
   'New password': ['Yeni parola', 'Neues Passwort', 'Nouveau mot de passe', 'Nueva contraseña', 'Новый пароль'],
   'New note': ['Yeni not', 'Neue Notiz', 'Nouvelle note', 'Nueva nota', 'Новая заметка'],
-  Generator: ['Oluşturucu', 'Generator', 'Générateur', 'Generador', 'Генератор'],
+  Overview: ['Genel bakış', 'Übersicht', 'Vue d’ensemble', 'Resumen', 'Обзор'],
   'Security score': ['Güvenlik puanı', 'Sicherheitswert', 'Score de sécurité', 'Puntuación de seguridad', 'Оценка безопасности'],
   'View all': ['Tümünü gör', 'Alle anzeigen', 'Tout voir', 'Ver todo', 'Показать все'],
   'Open library': ['Kitaplığı aç', 'Bibliothek öffnen', 'Ouvrir la bibliothèque', 'Abrir biblioteca', 'Открыть библиотеку'],
@@ -24,6 +25,8 @@ const t = translator({
 
 const labels = {stats: 'Vault overview', favorites: 'Favorites', recent: 'Recently updated', reminders: 'Password reminders'};
 const fields = Object.keys(categories);
+const fieldIcons = {passwords: 'key-round', notes: 'sticky-note', bookmarks: 'bookmark', cards: 'credit-card', identities: 'id-card', files: 'files'};
+const widgetIcons = {favorites: 'star', recent: 'history', reminders: 'bell'};
 const limit = 5;
 
 export function render({root, data, go, change, dialog, ui: {el, button}}) {
@@ -44,12 +47,14 @@ export function render({root, data, go, change, dialog, ui: {el, button}}) {
 
   const bar = el('div', 'line spread home-bar');
   const shortcuts = el('div', 'line');
-  shortcuts.append(
-    button(t('New password'), () => go('library', {field: 'passwords', new: true}), 'primary'),
-    button(t('New note'), () => go('library', {field: 'notes', new: true})),
-    button(t('Generator'), () => go('generator')),
-  );
-  bar.append(shortcuts, button(t('Customize home'), customize));
+  const password = button(t('New password'), () => go('library', {field: 'passwords', new: true}), 'primary');
+  password.prepend(icon('plus'));
+  const note = button(t('New note'), () => go('library', {field: 'notes', new: true}));
+  note.prepend(icon('sticky-note'));
+  const settings = button(t('Customize home'), customize);
+  settings.prepend(icon('sliders-horizontal'));
+  shortcuts.append(password, note, settings);
+  bar.append(el('h1', '', t('Overview')), shortcuts);
   root.append(bar);
   if (!widgets.length) return root.append(el('p', 'empty', t('Choose widgets to show on your home page.')));
 
@@ -71,27 +76,31 @@ export function render({root, data, go, change, dialog, ui: {el, button}}) {
   const date = new Intl.DateTimeFormat(locale(), {dateStyle: 'medium'});
   const grid = el('div', 'home-grid');
   for (const key of widgets) {
-    const card = el('section', `panel home-widget home-${key}`);
-    const header = el('div', 'line spread home-heading');
-    header.append(el('h2', '', t(labels[key])));
-    card.append(header);
+    const card = el('section', `home-widget home-${key}`);
     grid.append(card);
     if (key === 'stats') {
-      const body = el('div', 'home-summary');
-      const score = button('', () => go('security'));
-      score.classList.add('home-score');
-      score.append(el('strong', '', health.score === null ? '—' : `${health.score}/100`), el('span', '', t('Security score')));
+      const hero = el('div', 'photo home-summary');
+      const score = button('', () => go('security'), 'home-score');
+      const value = el('strong', '', health.score === null ? '—' : String(health.score));
+      if (health.score !== null) value.append(el('small', '', '/100'));
+      score.append(icon('shield'), el('span', '', t('Security score')), value, icon('chevron-right'));
+      hero.append(el('h2', '', t(labels[key])), score);
       const counts = el('div', 'home-counts');
       for (const field of fields) {
         const tile = button('', () => go('library', {field}));
         tile.classList.add('home-count');
-        tile.append(el('strong', '', data[field].length.toLocaleString(locale())), el('span', '', categoryName(field)));
+        tile.append(icon(fieldIcons[field]), el('strong', '', data[field].length.toLocaleString(locale())), el('span', '', categoryName(field)));
         counts.append(tile);
       }
-      body.append(score, counts);
-      card.append(body);
+      card.append(hero, counts);
       continue;
     }
+    card.classList.add('panel');
+    const header = el('div', 'line spread home-heading');
+    const heading = el('h2', '', t(labels[key]));
+    heading.prepend(icon(widgetIcons[key]));
+    header.append(heading);
+    card.append(header);
     const reminders = key === 'reminders';
     let rows, empty, params;
     if (reminders) {
@@ -113,11 +122,12 @@ export function render({root, data, go, change, dialog, ui: {el, button}}) {
       header.append(button(params && rows.length ? t('View all') : t('Open library'), () => go('library', rows.length ? params : {})));
     }
     if (!rows.length) card.append(el('p', 'empty', empty));
-    for (const {field, item: {id, title, updatedAt}} of rows) {
-      const row = button('', () => go('library', {field, id}));
-      row.classList.add('home-record');
-      const detail = key === 'recent' ? `${categoryName(field)} · ${date.format(updatedAt)}` : categoryName(field);
-      row.append(el('strong', '', title), el('small', '', reminders ? t('Change due') : detail));
+    for (const {field, item} of rows) {
+      const row = button('', () => go('library', {field, id: item.id}), 'home-record');
+      const detail = key === 'recent' ? `${categoryName(field)} · ${date.format(item.updatedAt)}` : categoryName(field);
+      const info = el('span', 'home-info');
+      info.append(el('strong', '', item.title), el('small', '', reminders ? t('Change due') : detail));
+      row.append(logo(field, item), info, icon('chevron-right'));
       card.append(row);
     }
   }

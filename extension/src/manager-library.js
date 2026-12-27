@@ -2,9 +2,16 @@ import {translator, locale} from './i18n.js';
 import {base64ToBytes, bytesToBase64} from './crypto.js';
 import popup from './popup-static-messages.js';
 import vault from './vault-messages.js';
+import {icon, logo} from './manager-art.js';
+import {assess} from './health.js';
 
 const t = translator({
   ...popup, ...vault,
+  'All entries': ['Tüm kayıtlar','Alle Einträge','Toutes les entrées','Todas las entradas','Все записи'],
+  'Filters': ['Filtreler','Filter','Filtres','Filtros','Фильтры'],
+  'Password health': ['Parola sağlığı','Passwortzustand','Santé du mot de passe','Salud de la contraseña','Состояние пароля'],
+  'Reused': ['Tekrarlanmış','Mehrfach verwendet','Réutilisé','Reutilizada','Повторяется'],
+  'Last edited': ['Son düzenleme','Zuletzt bearbeitet','Dernière modification','Última edición','Последнее изменение'],
   'All types': ['Tüm türler','Alle Typen','Tous les types','Todos los tipos','Все типы'],
   'Cards': ['Kartlar','Karten','Cartes','Tarjetas','Карты'],
   'Identities': ['Kimlikler','Identitäten','Identités','Identidades','Личные данные'],
@@ -52,6 +59,14 @@ const t = translator({
   'Mark as used': ['Kullanıldı olarak işaretle','Als verwendet markieren','Marquer comme utilisé','Marcar como usado','Отметить использованным'],
   'Remove this used code?': ['Kullanılan kod kaldırılsın mı?','Verwendeten Code entfernen?','Retirer ce code utilisé ?','¿Eliminar este código usado?','Удалить использованный код?'],
 });
+
+export function libraryLinks() {
+  return [
+    [t('Favorites'), 'star', {filter:'favorites'}],
+    [t('Passwords'), 'key-round', {field:'passwords'}],
+    [t('Cards'), 'credit-card', {field:'cards'}],
+  ];
+}
 
 const types = {passwords:'Passwords', notes:'Secure notes', bookmarks:'Bookmarks', cards:'Cards', identities:'Identities', files:'Files'};
 const fields = {
@@ -159,57 +174,100 @@ async function download(ctx, id, container) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+function tool(button, name, label, handler) {
+  const node = button('', handler, 'lib-tool');
+  node.title = label;
+  node.setAttribute('aria-label', label);
+  node.append(icon(name));
+  return node;
+}
+
 function detail(ctx, field, item, unlocked = false) {
   const {ui:{el, button}, dialog, change, copy} = ctx;
-  const pane = el('section', 'panel stack lib-detail');
-  const head = el('div', 'line spread');
-  head.append(el('span', 'badge', t(types[field])));
-  pane.append(head, el('h2', '', item.title || t('(Untitled)')));
-  if (item.touchRequired && !unlocked) {
+  const pane = el('section', 'stack lib-detail');
+  const locked = item.touchRequired && !unlocked;
+  const card = field === 'cards' && !locked;
+  const head = el('div', card ? 'lib-card' : 'photo lib-hero');
+  const heading = el('div');
+  heading.append(el('h2', '', item.title || t('(Untitled)')));
+  if (card) {
+    head.append(heading, icon('credit-card'), el('span', '', '•••• •••• •••• ••••'));
+  } else {
+    let subtitle = locked ? 'Touch ID' : t(types[field]);
+    if (!locked && item.url && URL.canParse(item.url)) subtitle = new URL(item.url).hostname || subtitle;
+    heading.append(el('small', '', subtitle));
+    head.append(logo(field, locked ? {} : item), heading);
+  }
+  pane.append(head);
+  if (locked) {
     pane.append(button(t('Unlock with Touch ID'), async () => {
       const result = await ctx.request('MANAGER_READ', {field, id:item.id});
       if (pane.isConnected) pane.replaceWith(detail(ctx, field, result.item, true));
     }, 'primary'));
     return pane;
   }
-  if (unlocked) head.append(button(t('Hide'), () => pane.replaceWith(detail(ctx, field, {id:item.id, title:item.title, touchRequired:true}))));
-  const actions = el('div', 'line');
-  const favorite = button(item.favorite ? '★' : '☆', () => change('save', {field, item:{...item, favorite:!item.favorite}}), 'lib-star');
-  favorite.title = t('Favorite');
-  favorite.setAttribute('aria-label', t('Favorite'));
+  const actions = el('div', 'line lib-actions');
+  if (unlocked) actions.append(button(t('Hide'), () => pane.replaceWith(detail(ctx, field, {id:item.id, title:item.title, touchRequired:true}))));
+  const favorite = tool(button, 'star', t('Favorite'), () => change('save', {field, item:{...item, favorite:!item.favorite}}));
   favorite.setAttribute('aria-pressed', String(!!item.favorite));
   actions.append(favorite, button(t('Edit'), () => editor(ctx, field, item)), button(t('Delete'), () => {
     dialog(t('Move to trash?'), form => form.append(el('strong', '', item.title)), t('Delete'), () => change('delete', {field, id:item.id}));
   }, 'danger'));
-  pane.append(actions);
+  if (item.updatedAt) {
+    const edited = new Date(item.updatedAt).toLocaleDateString(locale());
+    actions.prepend(el('small', 'muted', `${t('Last edited')} · ${edited}`));
+  }
   if (item.folder || item.tags?.length) {
     const meta = el('div', 'line');
     if (item.folder) meta.append(el('strong', '', item.folder));
     for (const tag of item.tags || []) meta.append(el('span', 'badge', tag));
     pane.append(meta);
   }
-  function valueRow(label, value, hidden, action) {
+  let group;
+  function valueRow(label, value, hidden, action, key) {
+    if (!group) {
+      group = el('div', 'lib-group');
+      pane.append(group);
+    }
     const row = el('div', 'lib-value');
+    const info = el('div', 'lib-info');
+    const mask = '••••••••••••••';
+    const text = el('div', hidden ? 'lib-secret' : '', hidden ? mask : value);
+    info.append(el('small', 'muted', label), text);
+    if (key === 'url') row.append(icon('globe'));
+    row.append(info);
     const controls = el('div', 'line');
-    const text = el('div', hidden ? 'lib-secret' : '', hidden ? '••••••••' : value);
-    controls.append(el('small', 'muted', label));
     if (hidden) {
       let shown = false;
-      const toggle = button(t('Show'), () => {
+      const toggle = tool(button, 'eye', `${t('Show')} · ${label}`, () => {
         shown = !shown;
-        text.textContent = shown ? value : '••••••••';
-        toggle.textContent = shown ? t('Hide') : t('Show');
+        text.textContent = shown ? value : mask;
+        toggle.title = `${shown ? t('Hide') : t('Show')} · ${label}`;
+        toggle.setAttribute('aria-label', toggle.title);
+        toggle.replaceChildren(icon(shown ? 'eye-off' : 'eye'));
       });
       controls.append(toggle);
     }
-    controls.append(button(t('Copy'), () => copy(value)));
+    controls.append(tool(button, 'copy', `${t('Copy')} · ${label}`, () => copy(value)));
     if (action) controls.append(action);
-    row.append(controls, text);
-    pane.append(row);
+    row.append(controls);
+    group.append(row);
   }
   for (const [key, label, type] of fields[field]) {
-    if (item[key]) valueRow(t(label), item[key], type === 'password');
+    const hidden = type === 'password' || type === 'textarea' || key === 'expiry';
+    if (item[key]) valueRow(t(label), item[key], hidden, null, key);
   }
+  if (field === 'passwords' && item.password && !item.touchRequired) {
+    const weak = assess([item]).weak.length > 0;
+    const reused = !weak && ctx.data.passwords.some(other =>
+      !other.touchRequired && other.id !== item.id && other.password === item.password);
+    const health = el('div', 'lib-group lib-value');
+    const status = el('small', weak || reused ? 'lib-warning' : 'lib-good', t(weak ? 'Weak' : reused ? 'Reused' : 'Strong'));
+    if (!weak && !reused) status.prepend(icon('check'));
+    health.append(icon('shield-check'), el('span', 'lib-info', t('Password health')), status);
+    pane.append(health);
+  }
+  pane.append(actions);
   if (field === 'files') {
     const size = new Intl.NumberFormat(locale(), {style:'unit', unit:'byte'}).format(item.size);
     pane.append(el('strong', '', item.fileName), el('span', 'muted', size), button(t('Download'), () => download(ctx, item.id, pane), 'primary'));
@@ -218,6 +276,7 @@ function detail(ctx, field, item, unlocked = false) {
     if (item.reminderDays) pane.append(el('span', 'muted', `${t('Change reminder')} · ${t('Every {n} days', {n:item.reminderDays})}`));
     if (item.recoveryCodes?.length) {
       pane.append(el('h3', '', t('Recovery codes')));
+      group = null;
       item.recoveryCodes.forEach((code, index) => {
         valueRow(`#${index + 1}`, code, true, button(t('Mark as used'), () => {
           dialog(t('Remove this used code?'), form => form.append(el('strong', '', `${item.title} · #${index + 1}`)), t('Mark as used'), () =>
@@ -227,6 +286,7 @@ function detail(ctx, field, item, unlocked = false) {
     }
     if (item.passwordHistory?.length) {
       pane.append(el('h3', '', t('Password history')));
+      group = null;
       for (const entry of item.passwordHistory.slice(0, 5)) {
         const date = new Date(entry.changedAt).toLocaleString(locale());
         valueRow(date, entry.password, true, button(t('Restore'), () => {
@@ -241,15 +301,11 @@ function detail(ctx, field, item, unlocked = false) {
 
 export function render(ctx) {
   const {root, data, params, ui:{el, button}} = ctx;
-  const bar = el('section', 'panel stack lib-tools');
+  const bar = el('div', 'lib-tools');
   const top = el('div', 'line');
-  const filters = el('div', 'line');
-  const search = el('input');
-  search.type = 'search';
-  search.placeholder = t('Search vault');
-  search.setAttribute('aria-label', search.placeholder);
-  search.autocomplete = 'off';
-  search.value = params.query || '';
+  const title = el('h1');
+  const filters = el('div', 'line lib-filters');
+  let query = (params.q || '').trim().toLocaleLowerCase(locale());
   const items = [];
   const folders = new Set();
   const tags = new Set();
@@ -275,18 +331,24 @@ export function render(ctx) {
   const folder = facet('All folders', folders, params.folder);
   const tag = facet('All tags', tags, params.tag);
   const sort = select('Sort by', [['updatedAt',t('Recently updated')],['createdAt',t('Newest first')],['asc',`${t('Title')} ↑`],['desc',`${t('Title')} ↓`]], params.sort);
-  const favorites = button(`★ ${t('Favorites')}`, () => {
+  const favorites = button(t('Favorites'), () => {
     params.filter = params.filter === 'favorites' ? '' : 'favorites';
     refresh();
   });
   const count = el('span','muted');
   count.setAttribute('role','status');
   const reset = button(t('Clear filters'), () => ctx.go('library'));
-  const add = button(`+ ${t('New entry')}`, () => {
+  const filter = tool(button, 'sliders-horizontal', t('Filters'), () => {
+    filters.hidden = !filters.hidden;
+    filter.setAttribute('aria-expanded', String(!filters.hidden));
+  });
+  filters.hidden = true;
+  filter.setAttribute('aria-expanded', 'false');
+  const add = tool(button, 'plus', t('New entry'), () => {
     if (type.value) return editor(ctx, type.value);
     chooser.hidden = !chooser.hidden;
     add.setAttribute('aria-expanded', String(!chooser.hidden));
-  }, 'primary');
+  });
   const chooser = el('div', 'line lib-chooser');
   chooser.hidden = true;
   for (const [field,label] of Object.entries(types)) chooser.append(button(t(label), () => {
@@ -294,21 +356,23 @@ export function render(ctx) {
     add.setAttribute('aria-expanded', 'false');
     editor(ctx, field);
   }));
-  top.append(search, type, add);
-  filters.append(favorites, folder, tag, sort, reset, count);
+  top.append(title, filter, add);
+  filters.append(type, folder, tag, sort, favorites, reset, count);
   bar.append(top, chooser, filters);
   const body = el('div', 'lib-body');
-  const list = el('section', 'panel lib-list');
+  const list = el('div', 'lib-list');
+  const column = el('section', 'lib-column');
+  column.append(bar, list);
   const aside = el('div', 'lib-aside');
-  body.append(list, aside);
-  const page = el('div', 'stack lib-page');
-  page.append(bar, body);
+  body.append(column, aside);
+  const page = el('div', 'lib-page');
+  page.append(body);
   root.append(page);
   const ids = params.ids && new Set(params.ids);
   const size = 40;
   let matches;
   let offset = 0;
-  function draw(selected) {
+  function draw(selected = matches[offset]) {
     list.replaceChildren();
     aside.replaceChildren(selected ? detail(ctx, selected.field, selected.item) : el('div','empty',t('Select an entry')));
     if (!matches.length) list.append(el('div', 'empty', t('No results')));
@@ -319,16 +383,22 @@ export function render(ctx) {
         list.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
         row.setAttribute('aria-pressed', 'true');
         aside.replaceChildren(detail(ctx, field, item));
+        aside.scrollTop = 0;
         if (body.clientWidth < 720) aside.scrollIntoView({block:'start'});
       }, 'lib-row');
       row.setAttribute('aria-pressed', String(selected === entry));
       const title = item.title || t('(Untitled)');
-      const monogram = el('span', 'lib-mark', item.favorite ? '★' : String.fromCodePoint(title.codePointAt(0)).toLocaleUpperCase(locale()));
-      monogram.setAttribute('aria-hidden','true');
       const summary = el('span', 'lib-summary');
       const hint = item.touchRequired ? 'Touch ID' : item.username || item.fileName || item.folder || item.email || item.url;
-      summary.append(el('strong', '', title), el('small', 'muted', [t(types[field]), hint].filter(Boolean).join(' · ')));
-      row.append(monogram, summary);
+      summary.append(el('strong', '', title), el('small', 'muted', hint || t(types[field])));
+      row.append(logo(field, item.touchRequired ? {} : item), summary);
+      if (item.favorite) {
+        const star = icon('star');
+        star.removeAttribute('aria-hidden');
+        star.setAttribute('role', 'img');
+        star.setAttribute('aria-label', t('Favorite'));
+        row.append(star);
+      }
       list.append(row);
     }
     if (matches.length > size) {
@@ -350,11 +420,13 @@ export function render(ctx) {
   }
   function refresh(initial = false) {
     if (!initial) params.id = undefined;
-    Object.assign(params, {field:type.value, query:search.value, folder:folder.value, tag:tag.value, sort:sort.value});
+    Object.assign(params, {field:type.value, folder:folder.value, tag:tag.value, sort:sort.value});
+    ctx.syncNav();
     const onlyFavorites = params.filter === 'favorites';
     favorites.setAttribute('aria-pressed', String(onlyFavorites));
-    const query = search.value.trim().toLocaleLowerCase(locale());
-    reset.hidden = !(ids || onlyFavorites || query || type.value || tag.value || folder.value);
+    title.textContent = t(onlyFavorites ? 'Favorites' : types[type.value] || 'All entries');
+    filter.classList.toggle('lib-active', !!(ids || tag.value || folder.value || sort.value !== 'updatedAt'));
+    reset.hidden = !(ids || onlyFavorites || query || type.value || tag.value || folder.value || sort.value !== 'updatedAt');
     matches = items.filter(({field, item}) => {
       if (type.value && type.value !== field || ids && !ids.has(item.id) || onlyFavorites && !item.favorite) return false;
       if (folder.value && folder.value !== item.folder || tag.value && !item.tags?.includes(tag.value)) return false;
@@ -369,19 +441,24 @@ export function render(ctx) {
     const index = params.id ? matches.findIndex(({item}) => item.id === params.id) : -1;
     offset = index < 0 ? 0 : index - index % size;
     draw(matches[index]);
+    column.scrollTop = 0;
+    aside.scrollTop = 0;
     list.scrollTop = 0;
     if (index >= 0) {
       list.children[index - offset].scrollIntoView({block:'nearest'});
       if (body.clientWidth < 720) aside.scrollIntoView({block:'start'});
     }
   }
-  search.oninput = () => refresh();
-  filters.onchange = () => refresh();
-  type.onchange = () => {
+  filters.onchange = () => {
     chooser.hidden = true;
-    add.removeAttribute('aria-expanded');
+    add.setAttribute('aria-expanded', 'false');
     refresh();
   };
+  ctx.onSearch(value => {
+    params.q = value;
+    query = value.trim().toLocaleLowerCase(locale());
+    refresh();
+  });
   refresh(true);
   if (params.new) {
     params.new = false;

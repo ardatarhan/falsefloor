@@ -1,7 +1,9 @@
 import {translator} from './i18n.js';
+import {icon} from './manager-art.js';
 import {password, passphrase, pin} from './generator.js';
 
 const t = translator({
+  'Generator':['Üreteç','Generator','Générateur','Generador','Генератор'],
   'Password':['Parola','Passwort','Mot de passe','Contraseña','Пароль'],
   'Passphrase':['Parola cümlesi','Passphrase','Phrase secrète','Frase de contraseña','Парольная фраза'],
   'PIN':['PIN','PIN','Code PIN','PIN','ПИН-код'],
@@ -33,15 +35,21 @@ const t = translator({
 
 export function render({root, copy, ui:{el, button}}) {
   const page = el('div', 'generator stack');
+  const heading = el('div', 'spread');
+  const privacy = el('small', 'muted gen-privacy', t('Generated locally. Nothing is saved.'));
+  privacy.prepend(icon('shield-check'));
+  heading.append(el('h1', '', t('Generator')), privacy);
   const modes = el('div', 'gen-modes');
-  const preview = el('section', 'panel stack gen-preview');
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', t('Generator'));
+  const preview = el('section', 'photo stack gen-preview');
   const result = el('code', 'gen-result');
   result.dir = 'ltr';
   const notice = el('div', 'gen-error');
   notice.setAttribute('role', 'alert');
   const strength = el('div', 'gen-strength');
   const grade = el('strong');
-  const entropy = el('span', 'muted');
+  const entropy = el('span');
   const meter = el('meter');
   meter.max = 128;
   meter.low = 50;
@@ -51,10 +59,13 @@ export function render({root, copy, ui:{el, button}}) {
   strength.append(grade, meter, entropy);
   const actions = el('div', 'line gen-actions');
   const clipboard = button(t('Copy'), () => copy(result.textContent), 'primary');
-  actions.append(button(t('Regenerate'), generate), clipboard);
-  preview.append(modes, result, notice, strength, actions);
+  clipboard.prepend(icon('copy'));
+  const regenerate = button(t('Regenerate'), generate);
+  regenerate.prepend(icon('refresh-cw'));
+  actions.append(regenerate, clipboard);
+  preview.append(result, notice, strength, actions);
   const controls = el('section', 'panel stack gen-controls');
-  page.append(preview, controls, el('small', 'muted', t('Generated locally. Nothing is saved.')));
+  page.append(heading, modes, preview, controls);
   root.append(page);
 
   const types = [
@@ -79,7 +90,7 @@ export function render({root, copy, ui:{el, button}}) {
     digits:toggle(flags, 'Digits', '0–9', true), symbols:toggle(flags, 'Symbols', '!@#', true),
   };
   const ambiguous = toggle(flags, 'Avoid similar characters', '01IlOo|', true);
-  const exclusions = el('label', 'stack', t('Exclude characters'));
+  const exclusions = el('label', 'gen-exclusions', t('Exclude characters'));
   const exclude = el('input');
   exclude.type = 'text';
   exclude.autocomplete = 'off';
@@ -133,6 +144,7 @@ export function render({root, copy, ui:{el, button}}) {
     for (const item of types) item.button.setAttribute('aria-pressed', String(item === current));
     const row = el('label', 'gen-length');
     const length = el('strong', '', String(type.length));
+    length.setAttribute('aria-hidden', 'true');
     const range = el('input');
     Object.assign(range, {type:'range', min:type.min, max:type.max, value:type.length});
     range.oninput = () => {

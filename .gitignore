@@ -7,6 +7,7 @@ dist/
 native-host/nullvault-touchid
 
 # Generated dev previews and test outputs
+.superpowers/
 dev/preview.html
 dev/preview-manager.html
 dev/preview-import.html

@@ -2,6 +2,10 @@
 
 All notable changes to Falsefloor are documented in this file.
 
+## [2.1.0] - 2026-12-27
+
+- Titanium Edition opens directly in the library. Search from any manager page, select an entry to see its details and open full-page settings from the sidebar.
+- Refreshed overview, security, generator, backups, activity and trash. The manager uses bundled service logos, photography and icons without contacting sites in your vault. The vault format and native host are unchanged.
 ## [2.0.0] - 2026-12-27
 
 - Open the full-page manager from the popup logo or Alt+Shift+F. Customize the overview, filter and sort records by folder, tag or favorite, and use the password, phrase and PIN generator.

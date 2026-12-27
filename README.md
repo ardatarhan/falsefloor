@@ -93,7 +93,9 @@ Settings → Appearance → Language follows the browser by default. Choose Engl
 
 Choose Gold, Sapphire, Titanium, Emerald or Violet in the same section. The interface respects your system's reduced-motion preference.
 
-### Vault manager (2.0)
+### Vault manager (2.1 — Titanium Edition)
+
+The manager opens in Library. Use the sidebar for favorites, passwords and cards, or choose Overview for widgets. Press / to search, use the sliders to refine results, or open Settings in a separate tab. All service marks are bundled; loading a record never requests a logo from its website.
 
 Click the popup logo or choose Open vault manager from the menu. Alt+Shift+F opens the manager, Alt+Shift+G opens its generator and Alt+Shift+L locks the vault (if the browser has not reserved the shortcut). Press ? in the manager for local shortcuts. Unlock via the regular popup. The same lock applies to every open view.
 
@@ -181,6 +183,7 @@ Please read [SECURITY.md](SECURITY.md) before relying on Falsefloor for sensitiv
 
 ---
 
+Manager artwork: [Lucide](https://lucide.dev/) 0.468.0 (license in extension/src/art/lucide.LICENSE), [Simple Icons](https://simpleicons.org/) v13, [Google G](https://www.gstatic.com/images/branding/product/2x/googleg_48dp.png) and [mountain photograph](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) ([Unsplash License](https://unsplash.com/license)). Brand marks belong to their respective owners.
 ## License
 
 Released under the [MIT License](LICENSE).

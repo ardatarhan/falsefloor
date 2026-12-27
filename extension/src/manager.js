@@ -1,9 +1,10 @@
 import { api } from './storage.js';
+import { icon } from './manager-art.js';
 import { initLanguage, translator } from './i18n.js';
 import { translateError } from './errors.js';
 import staticMessages from './popup-static-messages.js';
 import { render as home } from './manager-home.js';
-import { render as library } from './manager-library.js';
+import { render as library, libraryLinks } from './manager-library.js';
 import { render as security } from './manager-security.js';
 import { render as generator } from './manager-generator.js';
 import { render as backups } from './manager-backups.js';
@@ -32,13 +33,13 @@ const t = translator({...staticMessages,
 });
 await initLanguage();
 const pages = {
-  home: [t('Overview'), home, 'M3 10 12 3l9 7v11h-7v-7h-4v7H3Z'],
-  library: [t('Library'), library, 'M3 4h5v16H3zM11 4v16M15 5l4-1 3 15-4 1z'],
-  security: [t('Security'), security, 'M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M8 12l3 3 5-6'],
-  generator: [t('Generator'), generator, 'M3 17 16 4l4 4L7 21zM12 8l4 4M5 2v6M2 5h6M18 15v6M15 18h6'],
-  backups: [t('Backups'), backups, 'M3 8h18v13H3zM2 3h20v5H2zM9 13h6'],
-  activity: [t('Activity'), renderActivity, 'M2 12h5l3-9 4 18 3-9h5'],
-  trash: [t('Trash'), renderTrash, 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7'],
+  library: [t('Library'), library, 'layers'],
+  home: [t('Overview'), home, 'layout-dashboard'],
+  security: [t('Security'), security, 'shield-check'],
+  generator: [t('Generator'), generator, 'wand-sparkles'],
+  backups: [t('Backups'), backups, 'archive'],
+  activity: [t('Activity'), renderActivity, 'activity'],
+  trash: [t('Trash'), renderTrash, 'trash-2'],
 };
 const shell = document.querySelector('#shell');
 const gate = document.querySelector('#gate');
@@ -52,7 +53,8 @@ document.title = title;
 nav.setAttribute('aria-label', t('Vault manager'));
 let snapshot, busy = false, checking = false, locking = false, stale = false;
 let session = 0, view = 0, toastTimer, clipboardTimer;
-let page = 'home', params = {};
+let page = 'library', params = {};
+const queryInput = document.querySelector('#vault-search');
 
 function readRoute() {
   const [route, query] = location.hash.slice(1).split('?');
@@ -190,6 +192,16 @@ async function copy(text) {
   } catch { throw new Error(t('Could not copy.')); }
 }
 
+let filterLibrary;
+function syncNav() {
+  const activePage = page !== 'library' ? page : params.filter === 'favorites' ? 'favorites'
+    : ['passwords', 'cards'].includes(params.field) ? params.field : 'library';
+  for (const item of nav.children) {
+    if (item.dataset.page === activePage) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
+}
+
 function render() {
   const current = ++view;
   dismiss();
@@ -197,14 +209,15 @@ function render() {
   gate.hidden = true;
   shell.hidden = false;
   const [label, draw] = pages[page];
+  root.dataset.page = page;
+  if (queryInput.value !== (params.q || '')) queryInput.value = params.q || '';
   root.setAttribute('aria-label', label);
   document.title = `${label} · Falsefloor`;
-  for (const item of nav.children) {
-    if (item.dataset.page === page) item.setAttribute('aria-current', 'page');
-    else item.removeAttribute('aria-current');
-  }
+  filterLibrary = null;
+  syncNav();
   const active = fn => (...args) => { if (current === view) return fn(...args); };
   draw({root, data: snapshot.data, status: snapshot.status, params,
+    syncNav, onSearch: handler => { filterLibrary = handler; },
     go: active(go), toast: active(toast), dialog: active(dialog), copy: active(copy), change: active(change),
     request: async (...args) => {
       if (current !== view) throw new Error(translateError('Vault is locked.'));
@@ -221,7 +234,7 @@ function go(route, options = {}) {
   params = options;
   window.scrollTo(0, 0);
   render();
-  if (!modal.open && !root.contains(document.activeElement)) root.focus({preventScroll: true});
+  if (!modal.open && document.activeElement !== queryInput && !root.contains(document.activeElement)) root.focus({preventScroll: true});
 }
 
 async function change(op, payload = {}) {
@@ -246,14 +259,16 @@ function clearVault(error) {
   session++;
   view++;
   snapshot = undefined;
+  filterLibrary = null;
   stale = false;
   dismiss();
   notice.textContent = '';
   root.replaceChildren();
   shell.hidden = true;
   document.title = title;
-  page = 'home';
+  page = 'library';
   params = {};
+  queryInput.value = '';
   const link = el('a', 'primary', t('Unlock vault'));
   link.href = 'popup.html';
   link.target = '_blank';
@@ -305,11 +320,20 @@ async function refresh() {
 }
 
 function search() {
-  if (page !== 'library') go('library');
-  const input = root.querySelector('input[type="search"], input[type="text"]');
-  input?.focus();
-  input?.select();
+  queryInput.focus();
+  queryInput.select();
 }
+queryInput.placeholder = t('Search');
+queryInput.setAttribute('aria-label', t('Search'));
+queryInput.parentElement.prepend(icon('search'));
+queryInput.addEventListener('input', () => {
+  if (filterLibrary) filterLibrary(queryInput.value);
+  else go('library', {q:queryInput.value});
+});
+document.querySelector('.brand').prepend(icon('vault'));
+const generate = button(t('Generator'), () => go('generator'), 'primary');
+generate.prepend(icon('wand-sparkles'));
+document.querySelector('#command-bar').append(generate);
 const shortcuts = {
   '/': [t('Search'), search],
   n: [t('New item'), () => go('library', {new: true})],
@@ -332,18 +356,7 @@ function navButton(label, action, path, key) {
   const item = button('', action);
   item.title = label;
   item.setAttribute('aria-label', label);
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  const shape = document.createElementNS(svg.namespaceURI, 'path');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  shape.setAttribute('d', path);
-  shape.setAttribute('fill', 'none');
-  shape.setAttribute('stroke', 'currentColor');
-  shape.setAttribute('stroke-width', '1.7');
-  shape.setAttribute('stroke-linejoin', 'round');
-  shape.setAttribute('stroke-linecap', 'round');
-  svg.append(shape);
-  item.append(svg, el('span', '', label));
+  item.append(icon(path), el('span', '', label));
   if (key) item.append(el('kbd', '', key));
   return item;
 }
@@ -351,11 +364,18 @@ for (const [route, [label, , path]] of Object.entries(pages)) {
   const item = navButton(label, () => go(route), path, route === 'generator' ? 'G' : '');
   item.dataset.page = route;
   nav.append(item);
+  if (route === 'library') {
+    for (const [name, glyph, options] of libraryLinks()) {
+      const link = navButton(name, () => go('library', {...options}), glyph);
+      link.dataset.page = options.field || options.filter;
+      nav.append(link);
+    }
+  }
 }
 actions.append(
-  navButton(t('Search'), search, 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6', '/'),
-  navButton(t('Keyboard shortcuts'), showShortcuts, 'M2 5h20v14H2zM6 9h.1M10 9h.1M14 9h.1M18 9h.1M7 14h10', '?'),
-  navButton(t('Lock vault'), lock, 'M4 10h16v11H4zM7 10V7a5 5 0 0 1 10 0v3M12 14v3', 'L'),
+  navButton(t('Settings'), () => window.open('popup.html#settings', '_blank', 'noopener'), 'settings'),
+  navButton(t('Keyboard shortcuts'), showShortcuts, 'keyboard', '?'),
+  navButton(t('Lock vault'), lock, 'lock', 'L'),
 );
 
 document.addEventListener('keydown', event => {

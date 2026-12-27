@@ -1,4 +1,5 @@
 import {translator, locale} from './i18n.js';
+import {icon} from './manager-art.js';
 import settingsMessages from './settings-messages.js';
 import labels from './popup-static-messages.js';
 import {translateError} from './errors.js';
@@ -73,22 +74,31 @@ function showChanges(el, result, label, {counts, groups}) {
 }
 
 export function render({root, status, ui:{el, button, field}, request, toast, dialog}) {
+  const page = el('div', 'backups stack');
+  const heading = el('div', 'photo spread backup-hero');
+  heading.append(el('h1', '', settings('Backups')));
   const managed = el('section', 'panel stack');
-  const heading = el('div', 'line spread');
-  heading.append(el('h2', '', t('Managed backups')));
-  const list = el('div', 'stack');
-  const result = el('div', 'stack');
+  const title = el('h2', 'line', t('Managed backups'));
+  title.prepend(icon('archive'));
+  const list = el('div', 'stack backup-list');
+  const result = el('div', 'stack backup-result');
   result.setAttribute('aria-live', 'polite');
   const link = el('a', '', t('Restore or export in the popup'));
   link.href = './popup.html';
   link.target = '_blank';
   link.rel = 'noopener';
-  managed.append(heading, list, result, link);
+  link.append(icon('external-link'));
+  managed.append(title, list, result, link);
   const external = el('section', 'panel stack');
-  const state = el('div', 'stack');
-  external.append(el('h2', '', t('External copies')), el('p', 'muted',
+  const state = el('div', 'stack backup-state');
+  const folder = el('h2', 'line', t('External copies'));
+  folder.prepend(icon('folder'));
+  external.append(folder, el('p', 'muted',
     t('Reset and panic do not delete external copies. Device-bound copies still need the original device key.')), state);
-  root.append(managed, external);
+  const panels = el('div', 'backup-panels');
+  panels.append(managed, external);
+  page.append(heading, panels);
+  root.append(page);
 
   function compare(id, label, otherId) {
     dialog(otherId ? t('Compare') : t('Compare with the open vault'), form => {
@@ -142,7 +152,12 @@ export function render({root, status, ui:{el, button, field}, request, toast, di
       select.addEventListener('change', sync);
       other.addEventListener('change', sync);
       sync();
-      list.append(select, el('span','muted',t('Compare to')), other, action);
+      const source = el('label', 'manager-field', settings('Encrypted backup'));
+      const target = el('label', 'manager-field', t('Compare to'));
+      source.append(select);
+      target.append(other);
+      action.prepend(icon('arrow-right-left'));
+      list.append(source, target, action);
       if (action.disabled) list.append(el('p', 'muted', settings('No usable backups. Check file integrity and device binding.')));
     } catch (error) {
       list.replaceChildren(el('p', 'danger', error.message));
@@ -151,7 +166,7 @@ export function render({root, status, ui:{el, button, field}, request, toast, di
 
   function showExternal({available, enabled, path, warning}) {
     const actions = el('div', 'line');
-    actions.append(el('span', 'badge', enabled ? t('Enabled') : t('Disabled')));
+    actions.append(el('span', enabled ? 'badge enabled' : 'badge', enabled ? t('Enabled') : t('Disabled')));
     function configure(disable) {
       const label = disable ? t('Disable') : t('Choose folder');
       dialog(disable ? t('Stop saving external copies?') : label, form => {
@@ -185,6 +200,7 @@ export function render({root, status, ui:{el, button, field}, request, toast, di
         create.disabled = false;
       }
     }, 'primary');
+    create.prepend(icon('plus'));
     create.disabled = true;
     heading.append(create);
     loadManaged().finally(() => { create.disabled = false; });

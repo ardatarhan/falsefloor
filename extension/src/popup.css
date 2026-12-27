@@ -508,6 +508,20 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .group-label.danger { color: #ff8a86; }
 .mono-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--text); word-break: break-all; }
 .settings-actions { margin: -2px 0 14px; }
+
+/* The manager opens the same controls in a dedicated tab. */
+body.settings-window:has(#view-vault:not(.hidden)) { width: min(100%, 830px); margin-inline: auto; height: 100dvh; }
+.settings-window #view-vault > .tabs { display: none; }
+.settings-window #tab-settings .group { background: #18191c; border-radius: 16px; }
+.settings-window #tab-settings .group-label { margin-top: 16px; letter-spacing: .12em; }
+.settings-window #tab-settings .row { padding: 16px 20px; }
+.settings-window #tab-settings .row-title { font-size: 15px; }
+.settings-window #tab-settings .row-desc { font-size: 13px; }
+.settings-window #tab-settings .row:hover { background: #ffffff03; }
+.settings-window #view-vault .search-wrap { display: none; }
+.settings-window #btn-manager { margin-right: auto; }
+.settings-window .tab-content { padding-inline: clamp(12px,4vw,36px); }
+.settings-window .modal { max-width: min(94vw,540px); margin-inline: auto; }
 .pane-spacer { height: 6px; }
 
 #capacity-summary {

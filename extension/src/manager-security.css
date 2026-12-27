@@ -1,24 +1,54 @@
-.health-summary, .health-row {
+.health-summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 1rem;
+  gap: clamp(18px, 3vw, 36px);
+  min-height: 196px;
+  padding: clamp(20px, 3vw, 36px);
+  border-radius: 18px;
 }
-.health-summary > .stack, .health-row > div:first-child {
-  flex: 1 1 12rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.health-summary > .stack { flex: 1 1 20rem; min-width: 0; gap: 9px; max-width: 40rem; }
+.health-offline { display: flex; align-items: center; gap: 8px; color: #f3d9ac; font-size: .9rem; }
+.health-score {
+  display: grid;
+  place-items: center;
+  width: 124px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #151618 89%, transparent 90%),
+    conic-gradient(#e3c18c var(--score), #ffffff26 0);
+  font-size: 2.2rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.05em;
 }
-.health-summary .metric { font-variant-numeric: tabular-nums; }
 .health-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: 1rem;
-  margin-block: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
+  gap: 16px;
+  align-items: start;
 }
-.health-grid > .panel { align-content: start; }
-.health-row { padding-block: .4rem; }
-.health-row + .health-row { border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+.health-heading, .health-row { display: flex; gap: 12px; align-items: center; }
+.health-heading svg, .health-heading .badge { color: var(--accent); }
+.health-heading h2 { flex: 1; min-width: 0; font-size: 1.15rem; }
+.health-heading .badge { font-size: .95rem; font-weight: 600; }
+.health-panel > p { margin-block: 10px 12px; font-size: .94rem; }
+.health-panel > button:not(.health-row) { margin-top: 10px; }
+.health-row { padding: 12px 6px; }
+button.health-row {
+  width: 100%;
+  text-align: start;
+  background: transparent;
+  border-color: transparent;
+  font-weight: 450;
+  font-size: 1rem;
+}
+.health-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.health-info strong { font-weight: 550; }
+.health-row > svg { width: 16px; color: var(--muted); }
+div.health-row { flex-wrap: wrap; }
+div.health-row .health-info { flex-basis: 12rem; }
+.health-row + .health-row { border-top: 1px solid var(--line); }
 .health-row small, .health-choice small { display: block; margin-top: .2rem; }
 label.health-choice {
   display: flex;
