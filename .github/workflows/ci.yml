@@ -62,12 +62,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          with open("extension/manifest.firefox.json", encoding="utf-8") as source:
+              version = json.load(source)["version"]
           for target in ("chrome", "firefox"):
               with open(f"dist/{target}/manifest.json", encoding="utf-8") as f:
                   m = json.load(f)
               csp = m["content_security_policy"]["extension_pages"]
               assert "connect-src 'none'" in csp, f"{target} missing connect-src 'none'"
-              assert m["version"] == "1.11.0", f"{target} manifest version must be 1.11.0, got {m['version']}"
+              assert m["version"] == version, f"{target} manifest version must be {version}, got {m['version']}"
               assert "content_scripts" not in m, f"{target} must not declare content_scripts"
           print("[OK] Built manifests passed security assertions")
           PY

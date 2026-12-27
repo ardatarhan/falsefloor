@@ -93,7 +93,14 @@ def read_container(path, offset=0, length=0, destination=None):
                 if length and start < offset + length and start + len(chunk) > offset:
                     data += chunk[max(0, offset - start):offset + length - start]
             revision = digest.hexdigest()
-        if _identity(os.stat(path, follow_symlinks=False)) != identity:
+        # Windows path stat and handle stat can report different device IDs.
+        # Reopen the path so replacement detection compares like with like.
+        if os.name == "nt":
+            with os.fdopen(open_secure(path, os.O_RDONLY), "rb") as current:
+                final = os.fstat(current.fileno())
+        else:
+            final = os.stat(path, follow_symlinks=False)
+        if _identity(final) != identity:
             raise ValueError("Vault changed during read")
         if sequential:
             _sequential_read = path, identity, offset + length, revision, hashes
