@@ -4,11 +4,36 @@
 
 <h1 align="center">Falsefloor</h1>
 
-**Falsefloor** is a zero-network, local-only browser vault extension (Firefox MV3 & Chromium MV3) with a cross-platform Native Messaging Host for macOS, Windows, and Linux. It stores passwords, RFC 6238 TOTP 2FA codes, ES256 passkeys, secure notes, encrypted bookmarks, browser cookies/sessions, and browsing history in a **dual-slot encrypted container** (`vault.bin`).
+<p align="center">
+  <strong>2.1.0 · Titanium Edition</strong><br>
+  <a href="https://github.com/ardatarhan/falsefloor/releases/download/v2.1.0/falsefloor-2.1.0-signed.xpi">Download for Firefox (Mozilla-signed)</a> ·
+  <a href="https://github.com/ardatarhan/falsefloor/releases/tag/v2.1.0">Release notes</a> ·
+  <a href="#quick-start">Build from source</a>
+</p>
+
+**Falsefloor** is an offline password manager for Firefox and Chromium. Keep passwords, passkeys, 2FA codes, notes, cards and files in an encrypted vault on your device. The optional native host lets browsers on the same computer share one `vault.bin` on macOS, Windows or Linux.
+
+![Titanium Library with local service logos, a searchable entry list and the selected login’s masked details](docs/screenshots/titanium-library.webp)
+
+## Inside Titanium
+
+Open the manager with `Alt+Shift+F`. Press `/` to search, then narrow the list by folder, tag or favorite. Select a login to copy a field, check its password health or review previous passwords without leaving the list. The service logos and mountain photograph ship with the extension, so displaying a login never contacts the site.
+
+| Security center | Generator |
+| :--- | :--- |
+| ![Offline password health score, reminders and weak password review](docs/screenshots/titanium-security.webp) | ![Password generator with length, character groups and entropy estimate](docs/screenshots/titanium-generator.webp) |
+| Review weak or reused passwords and see which accounts are due for a change. Touch ID-protected entries are excluded. | Press `G` in the manager to create a password, passphrase or PIN locally. Generated values are not automatically saved. |
+
+*Screenshots use fictional records. The interface is available in English, Türkçe, Deutsch, Français, Español and Русский.*
+
+<details>
+<summary>Browser popup: unlock, site matching and settings</summary>
 
 | Lock Screen (Secure Enclave + Touch ID) | Vault & Active Site Match | Security & Device Binding |
 | :---: | :---: | :---: |
 | ![Falsefloor Lock Screen](docs/screenshots/lock.png) | ![Falsefloor Vault](docs/screenshots/vault.png) | ![Falsefloor Settings](docs/screenshots/settings.png) |
+
+</details>
 
 ---
 
@@ -75,6 +100,10 @@
 
 ## Quick Start
 
+**Updating from 2.0?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.1.0/falsefloor-2.1.0-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Titanium uses the same vault format and Native Host 2.0. No rebuild or host reinstall is needed.
+
+For a new installation of the signed Firefox release, use the [matching Native Host 2.0 package](https://github.com/ardatarhan/falsefloor/releases/download/v2.0.0/falsefloor-2.0.0-native-host.zip) if you want disk storage. Extract it to a permanent folder and follow [the host instructions](#2-install-the-native-messaging-host-recommended) from that folder. For Chromium or a custom Firefox build, start below.
+
 ### 1. Build the Extension
 
 Requires Python 3.9+ (standard library only — zero Node.js or external packages):
@@ -139,7 +168,7 @@ Vault path: `%LOCALAPPDATA%\NullVault\vault.bin`.
 
 - **Chrome / Edge / Brave:** Open `chrome://extensions`, enable **Developer Mode**, click **Load unpacked**, and select `dist/chrome/`. Copy the 32-character Extension ID and pass it to the Native Host installer if using disk storage.
 - **Firefox (Temporary / Dev):** Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select `dist/firefox/manifest.json`.
-- **Firefox (Permanent Self-Signed Unlisted XPI):** Standard Firefox Release requires extensions to be signed by Mozilla. You can privately self-sign your own build (never publicly listed) using a free [AMO API key](https://addons.mozilla.org/developers/addon/api/key/):
+- **Firefox (Permanent, custom build):** Standard Firefox Release requires Mozilla’s signature. To submit your own build for unlisted signing, use a free [AMO API key](https://addons.mozilla.org/developers/addon/api/key/):
 
 ```bash
 # 1. Build with your own unique Firefox add-on ID
@@ -184,6 +213,7 @@ Please read [SECURITY.md](SECURITY.md) before relying on Falsefloor for sensitiv
 ---
 
 Manager artwork: [Lucide](https://lucide.dev/) 0.468.0 (license in extension/src/art/lucide.LICENSE), [Simple Icons](https://simpleicons.org/) v13, [Google G](https://www.gstatic.com/images/branding/product/2x/googleg_48dp.png) and [mountain photograph](https://images.unsplash.com/photo-1464822759023-fed622ff2c3b) ([Unsplash License](https://unsplash.com/license)). Brand marks belong to their respective owners.
+
 ## License
 
 Released under the [MIT License](LICENSE).
