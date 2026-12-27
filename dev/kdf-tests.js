@@ -74,7 +74,7 @@ await step('Capacity encoding', async () => {
   const sizes = Object.fromEntries(groups.map(({ field, bytes }) => [field, bytes]));
   check('Reports standalone group estimates', sizes.cookies > sizes.history && sizes.cookies < 10000 &&
     sizes.history > sizes.passwords && sizes.passwords > 0 && sizes.other > 0);
-  for (const size of [0, CONTAINER_SIZE - 1, 3 * CONTAINER_SIZE, 8 * CONTAINER_SIZE, String(CONTAINER_SIZE)]) {
+  for (const size of [0, CONTAINER_SIZE - 1, 3 * CONTAINER_SIZE, 64 * CONTAINER_SIZE, String(CONTAINER_SIZE)]) {
     check(`Rejects unsupported size ${size}`, !validContainerSize(size));
   }
   const rejected = await createContainer('real', {}, 'decoy', {}, { slotSize: SLOT_SIZE * 3 })

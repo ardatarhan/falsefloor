@@ -58,6 +58,10 @@ import {
 } from './autolock.js';
 import { closePrivateTab, isGhostTab, openPrivateTab } from './ghost.js';
 import { removeSavedCookies, removeSavedHistory } from './cleanup.js';
+import { readLanguage } from './i18n.js';
+import { managerRequest, popupData, popupPasswords } from './manager-service.js';
+import { preparePatch } from './records.js';
+import { registerTransfers } from './vault-transfer.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
 const SYNC_ALARM = 'nullvault_live_sync';
@@ -115,6 +119,11 @@ const pendingLoginByTab = new Map();
 const PENDING_LOGIN_TTL_MS = 90000;
 const USER_ACTIVITY_MESSAGES = new Set([
   'GET_STATUS',
+  'MANAGER_CHANGE',
+  'MANAGER_READ',
+  'COMPARE_BACKUP',
+  'EXTERNAL_CHOOSE',
+  'EXTERNAL_DISABLE',
   'SAVE_DATA',
   'IMPORT_ITEMS',
   'CHANGE_PASSWORD',
@@ -150,22 +159,34 @@ async function saveSessionToRam() {
   if (!api.storage || !api.storage.session) return;
   try {
     if (session.unlocked) {
-      await api.storage.session.set({ [SESSION_RAM_KEY]: session });
+      // storage.session is quota-limited. Reload committed records by exact
+      // revision on worker restart, keeping only unsaved browser changes here.
+      const {history, cookies, favicons, settings, activity} = session.data;
+      await api.storage.session.set({[SESSION_RAM_KEY]: {
+        ...session, data:null, pending:{history,cookies,favicons,settings,activity},
+      }});
     } else {
       await api.storage.session.remove([SESSION_RAM_KEY]);
     }
   } catch {
-    // Ignore if session storage unavailable
+    // Never resurrect an older cached session after a failed checkpoint.
+    await api.storage.session.remove([SESSION_RAM_KEY]).catch(() => {});
   }
 }
 
+let hydrating;
 async function ensureSessionHydrated() {
   if (session.unlocked) return;
+  hydrating ??= hydrateSession().finally(() => { hydrating = null; });
+  return hydrating;
+}
+
+async function hydrateSession() {
   if (!api.storage || !api.storage.session) return;
   try {
     const res = await api.storage.session.get([SESSION_RAM_KEY]);
     const saved = res?.[SESSION_RAM_KEY];
-    if (saved && saved.unlocked && saved.data) {
+    if (saved?.unlocked && saved.pending) {
       if (!saved.base?.revision || !validContainerSize(saved.base.size)) return clearSession();
       // Smart OS-level check: confirm the browser PID did not change (i.e. browser wasn't restarted)
       if (saved.browserPid && saved.browserPid > 0) {
@@ -175,7 +196,16 @@ async function ensureSessionHydrated() {
           return;
         }
       }
-      session = saved;
+      const {bytes, ...base} = await loadContainer(saved.base);
+      const half = bytes.length / 2;
+      const slot = saved.slot === 'real' ? bytes.subarray(0, half) : bytes.subarray(half);
+      const data = await decryptSlot(saved.password, slot, {
+        deviceSecret:saved.deviceSecretB64 ? base64ToBytes(saved.deviceSecretB64) : null,
+      });
+      if (!data) return clearSession();
+      Object.assign(data, saved.pending);
+      delete saved.pending;
+      session = {...saved, base, data};
       session.lastActivityAt = saved.lastActivityAt || Date.now();
       session.lastHeartbeatAt = saved.lastHeartbeatAt || Date.now();
       if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
@@ -210,6 +240,7 @@ async function clearSession() {
     lastHeartbeatAt: 0,
     ghostTabs: {},
   };
+  api.runtime.sendMessage?.({type:'MANAGER_LOCKED'})?.catch(() => {});
   await saveSessionToRam();
   api.alarms.clear(AUTOLOCK_ALARM).catch(() => {});
   api.alarms.clear(SYNC_ALARM).catch(() => {});
@@ -318,7 +349,7 @@ async function noteUserBrowserActivity() {
   recordBrowserActivity();
 }
 
-async function checkAutoLockAndSleep({ checkActiveBump = true } = {}) {
+async function checkAutoLockAndSleep({ checkActiveBump = true, poll = false } = {}) {
   if (!session.unlocked) return false;
   if (lockInFlight) {
     await lockInFlight;
@@ -347,6 +378,7 @@ async function checkAutoLockAndSleep({ checkActiveBump = true } = {}) {
     await lockVaultSafely();
     return true;
   }
+  if (poll) return false;
   session.lastHeartbeatAt = now;
   if (decision.bumpActivity) {
     session.lastActivityAt = now;
@@ -876,18 +908,27 @@ async function lockVaultSafely() {
   return lockInFlight;
 }
 
-function persistCurrentSession({patch = null} = {}) {
+function persistCurrentSession({patch = null, action, expectedRevision} = {}) {
   const owner = session;
   const task = persistChain.then(async () => {
     if (owner !== session || !owner.unlocked || !owner.base || owner.ephemeralDecoy) {
       throw new Error('Vault is locked. Reopen it before saving.');
     }
+    if (expectedRevision && expectedRevision !== owner.managerRevision) {
+      throw new Error('This section changed. Refresh before editing.');
+    }
     const base = await loadContainer(owner.base);
     if (!base.bytes) throw new Error('Vault unavailable.');
     const updatedAt = Date.now();
+    patch = preparePatch(owner.data, patch, updatedAt, action);
     const updated = await updateContainerSlot(base.bytes, owner.slot, owner.password,
       {...owner.data, ...patch, updatedAt}, {deviceSecret:getSessionDeviceSecretBytes()});
     owner.base = await saveContainer(updated, {base});
+    // Background browser sync changes the disk revision, not the editor's
+    // records. The disk CAS above still guards against another writer.
+    if (Object.keys(patch).some(field => !['history','cookies','favicons'].includes(field))) {
+      owner.managerRevision = owner.base.revision;
+    }
     Object.assign(owner.data, patch, {updatedAt});
     await saveSessionToRam();
     if (owner.slot === 'real' && lastBackupDay !== utcDay()) await dailyBackup(owner.base);
@@ -1109,6 +1150,7 @@ function getMatchingTotpItemsForHost(host) {
   // Also collect password titles whose saved URL matches this host (handles custom self-hosted domains)
   const linkedTitles = new Set();
   for (const p of session.data.passwords || []) {
+    if (p.touchRequired) continue;
     const pHost = extractTabHost(p.url);
     if (!pHost) continue;
     if (host === pHost || host.endsWith(`.${pHost}`) || pHost.endsWith(`.${host}`)) {
@@ -1134,7 +1176,7 @@ async function maybeInjectTotpWatcher(tab) {
   try {
     await api.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ['/src/totp-autofill-overlay.js'],
+      files: ['/src/overlay-messages.js', '/src/totp-autofill-overlay.js'],
     });
   } catch {
     // Ignore restricted pages (about:, chrome:, addons.mozilla.org, etc.)
@@ -1159,7 +1201,7 @@ async function maybeInjectPasskeyInterceptor(tab) {
   try {
     await api.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ['/src/passkey-bridge.js'],
+      files: ['/src/overlay-messages.js', '/src/passkey-bridge.js'],
     });
     await api.scripting.executeScript({
       target: { tabId: tab.id },
@@ -1193,7 +1235,7 @@ function getMatchingLoginsForHost(host) {
   if (!session.unlocked || !session.data || !host) return [];
   const reg = getRegistrableHostLabel(host);
   return (session.data.passwords || []).filter((item) => {
-    if (!item || !item.password) return false;
+    if (!item || item.touchRequired || !item.password) return false;
     const itemHost = extractTabHost(item.url || '');
     if (itemHost) {
       return host === itemHost || host.endsWith(`.${itemHost}`) || itemHost.endsWith(`.${host}`);
@@ -1211,7 +1253,7 @@ async function maybeInjectLoginWatcher(tab) {
   try {
     await api.scripting.executeScript({
       target: { tabId: tab.id },
-      files: ['/src/login-autofill-overlay.js'],
+      files: ['/src/overlay-messages.js', '/src/login-autofill-overlay.js'],
     });
   } catch {
     // Ignore restricted pages
@@ -1355,6 +1397,10 @@ async function dailyBackup(base) {
     if (base.managedBackups && base.revision) {
       const item = await createBackup(base, 'daily');
       lastBackupDay = Math.floor(item.createdAt / 86400000);
+      if (item.externalWarning) {
+        backupWarning = item.externalWarning;
+        return;
+      }
     }
     backupWarning = null;
   } catch (error) {
@@ -1501,7 +1547,7 @@ function exclusiveWrite(operation) {
 }
 
 function canGrow(base) {
-  return base.mode === 'native' && base.managedBackups && validContainerSize(base.size * 2);
+  return base.mode === 'native' && base.managedBackups && base.size < base.maxContainerSize && validContainerSize(base.size * 2);
 }
 
 async function verifyBoth(owner, {realPassword, decoyPassword}) {
@@ -1522,7 +1568,7 @@ async function verifyBoth(owner, {realPassword, decoyPassword}) {
 async function growVault({realPassword, decoyPassword, size, confirm}) {
   const owner = session;
   if (confirm !== true || !owner.unlocked || !canGrow(owner.base) ||
-      !validContainerSize(size) || size <= owner.base.size) {
+      !validContainerSize(size) || size <= owner.base.size || size > owner.base.maxContainerSize) {
     throw new Error('Choose a larger supported size and confirm the change.');
   }
   const {base, deviceSecret, secondary} = await verifyBoth(owner, {realPassword, decoyPassword});
@@ -1536,14 +1582,14 @@ async function growVault({realPassword, decoyPassword, size, confirm}) {
   return {ok:true};
 }
 
-async function restoreVault(msg) {
+async function restoreVault(msg, upload) {
   const base = await destination(msg);
   if (base.bytes && msg.confirm !== true) throw new Error('Confirm replacement first.');
   if (!msg.password) throw new Error('Enter the backup password.');
   const bytes = msg.type === 'RESTORE_BACKUP'
-    ? await readBackup(base, msg.id) : base64ToBytes(msg.b64 || '');
+    ? await readBackup(base, msg.id) : upload ?? base64ToBytes(msg.b64 || '');
   if (!validContainerSize(bytes.length)) throw new Error('Invalid .vault file size.');
-  if (bytes.length > CONTAINER_SIZE && (base.mode !== 'native' || !base.managedBackups)) {
+  if (bytes.length > base.maxContainerSize || (bytes.length > CONTAINER_SIZE && (base.mode !== 'native' || !base.managedBackups))) {
     throw new Error('Expanded backups require the updated native host.');
   }
   const binding = await getDeviceBindStatus(base.mode);
@@ -1580,15 +1626,39 @@ async function restoreVault(msg) {
   return {ok:true};
 }
 
+function enqueue(msg, sender, upload) {
+  const operation = requestQueue.then(() => handleMessage(msg, sender, upload));
+  requestQueue = operation.catch(() => {});
+  return operation;
+}
+
+if (api.runtime.onConnect) registerTransfers(api, {
+  exportVault: () => enqueue({type:'DOWNLOAD_BYTES'}),
+  importVault: (meta, bytes) => enqueue({...meta, type:'IMPORT_VAULT'}, null, bytes),
+});
+
+api.commands?.onCommand.addListener(command => {
+  if (command === 'lock-vault') {
+    enqueue({type:'LOCK'}).catch(() => {});
+  } else if (command === 'open-manager' || command === 'open-generator') {
+    const route = command === 'open-generator' ? '#generator' : '';
+    api.tabs.create({url:api.runtime.getURL('src/manager.html') + route});
+  }
+});
+
 // --- Message Router (strict sender verification) ---
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender && sender.id && sender.id !== api.runtime.id) {
     sendResponse({ ok: false, error: 'Unauthorized sender.' });
     return false;
   }
-  requestQueue = requestQueue.then(() => handleMessage(msg, sender))
-    .catch(err => ({ok:false, error:err?.message || String(err)}))
-    .then(sendResponse, sendResponse).catch(() => {});
+  // An injected overlay may ask during executeScript. Do not wait on the
+  // vault queue or count language lookup as user activity.
+  if (msg?.type === 'GET_UI_LANGUAGE') {
+    readLanguage(api).then(language => sendResponse({ok:true, language}));
+    return true;
+  }
+  enqueue(msg, sender).then(sendResponse, err => sendResponse({ok:false, error:err?.message || String(err)})).catch(() => {});
   return true; // keep channel open for async response
 });
 
@@ -1651,6 +1721,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
     const { settings, upgraded } = migrateAutoLockSettings(opened.data.settings || {});
     opened.data.settings = settings;
     const now = Date.now();
+    Object.assign(opened.data, preparePatch(opened.data, null, now, 'unlock'));
     session = {
       unlocked: true,
       slot: 'real',
@@ -1689,7 +1760,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
     updateBadge();
     injectTotpWatcherInActiveTab().catch(() => {});
     const liveStats = await getLiveBrowserStats();
-    return { ok: true, data: session.data, liveStats, restoredCookies, restoredHistory, reloadedTabs };
+    return { ok: true, data: popupData(session.data), liveStats, restoredCookies, restoredHistory, reloadedTabs };
   }
 
   if (opened && opened.slot === 'decoy') {
@@ -1723,7 +1794,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
     scheduleAutoLock();
     updateBadge();
     // Return identical response shape — zero hint that this is the decoy vault!
-    return { ok: true, data: session.data };
+    return { ok: true, data: popupData(session.data) };
   }
 
   // Wrong password
@@ -1764,7 +1835,7 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
     await saveSessionToRam();
     scheduleAutoLock();
     updateBadge();
-    return { ok: true, data: session.data };
+    return { ok: true, data: popupData(session.data) };
   }
 
   await saveMeta({ failedAttempts: nextFails });
@@ -1778,19 +1849,46 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
   };
 }
 
-async function handleMessage(msg, sender = null) {
+async function handleMessage(msg, sender = null, upload) {
   await ensureSessionHydrated();
   if (sender?.tab?.incognito && !sender.url?.startsWith(api.runtime.getURL(''))) {
     return {ok:false, error:'Private tabs are excluded from vault synchronization.'};
   }
   if (lockInFlight) await lockInFlight;
   if (session.unlocked && msg.type !== 'LOCK') {
-    await checkAutoLockAndSleep({ checkActiveBump: false });
+    await checkAutoLockAndSleep({ checkActiveBump:false, poll:msg.type === 'MANAGER_STATUS' });
   }
   if (session.unlocked && USER_ACTIVITY_MESSAGES.has(msg.type)) {
     recordBrowserActivity();
   }
   switch (msg.type) {
+    case 'MANAGER_GET':
+    case 'MANAGER_STATUS':
+    case 'MANAGER_READ':
+    case 'MANAGER_CHANGE':
+    case 'EXTERNAL_STATUS':
+    case 'EXTERNAL_CHOOSE':
+    case 'EXTERNAL_DISABLE':
+    case 'COMPARE_BACKUP': {
+      if (sender?.id !== api.runtime.id || sender.url?.split('#',1)[0] !== api.runtime.getURL('src/manager.html')) {
+        throw new Error('Unauthorized sender.');
+      }
+      if (session.unlocked) session.managerRevision ??= session.base.revision;
+      if (msg.type === 'MANAGER_STATUS') {
+        return {ok:true, unlocked:session.unlocked, revision:session.managerRevision};
+      }
+      const owner = session;
+      const check = () => {
+        if (session !== owner || !owner.unlocked || lockInFlight) throw new Error('Vault is locked.');
+      };
+      check();
+      if (msg.type === 'EXTERNAL_CHOOSE' || msg.type === 'EXTERNAL_DISABLE') {
+        await verifyBoth(owner, msg);
+        check();
+      }
+      return managerRequest(msg, owner, {check, persist:persistCurrentSession, deviceSecret:getSessionDeviceSecretBytes()});
+    }
+
     case 'GET_STATUS': {
       // Live-sync fresh cookies & history whenever popup opens so UI is always 100% up-to-date
       if (session.unlocked && session.slot === 'real') {
@@ -1813,7 +1911,7 @@ async function handleMessage(msg, sender = null) {
         deviceBind,
         liveStats,
         // Never expose slot name to prevent accidental leaks; popup treats real & decoy identically
-        data: session.unlocked ? session.data : null,
+        data: session.unlocked ? popupData(session.data) : null,
         failedAttempts: meta.failedAttempts,
         maxFailedAttempts: meta.maxFailedAttempts,
       };
@@ -1823,7 +1921,8 @@ async function handleMessage(msg, sender = null) {
       if (!session.unlocked) throw new Error('Vault is locked.');
       const {base, data} = session;
       const stats = await measureCapacity(data, base.size / 2);
-      return {ok:true, ...stats, size:base.size, managedBackups:base.managedBackups, canGrow:canGrow(base)};
+      return {ok:true, ...stats, size:base.size, maxContainerSize:base.maxContainerSize,
+        managedBackups:base.managedBackups, canGrow:canGrow(base)};
     }
 
     case 'GET_BACKUPS': {
@@ -1840,7 +1939,7 @@ async function handleMessage(msg, sender = null) {
       return exclusiveWrite(async () => {
         if (msg.type === 'CREATE_BACKUP') {
           const item = await createBackup(session.base, 'manual');
-          return {ok:true, item};
+          return {ok:true, item, warning:item.externalWarning};
         }
         if (typeof msg.purgeOnPanic !== 'boolean') throw new Error('Select a backup policy.');
         const {base} = await verifyBoth(session, msg);
@@ -1923,7 +2022,7 @@ async function handleMessage(msg, sender = null) {
       await armWatchdogForCurrentSession();
       scheduleAutoLock();
       updateBadge();
-      return { ok: true, data: session.data, warning:lockWarning || backupWarning };
+      return { ok: true, data: popupData(session.data), warning:lockWarning || backupWarning };
     }
 
     case 'UNLOCK': {
@@ -2016,7 +2115,9 @@ async function handleMessage(msg, sender = null) {
           const task = persistChain.then(async () => {
             const fresh = await loadContainer(session.base);
             if (!fresh.bytes) throw new Error('Could not read vault file.');
-            const decoyData = createDefaultDecoyVaultData();
+            const decoyData = msg.secondaryPassword && await decryptSlot(msg.secondaryPassword,
+              fresh.bytes.subarray(fresh.bytes.length / 2), {deviceSecret});
+            if (!decoyData) throw new Error('Secondary password is incorrect.');
             const updated = await updateContainerSlot(fresh.bytes, 'decoy', newPassword, decoyData, {
               deviceSecret,
             });
@@ -2231,7 +2332,7 @@ async function handleMessage(msg, sender = null) {
         }
         await api.scripting.executeScript({
           target: { tabId: target.id },
-          files: ['/src/screen-qr-overlay.js'],
+          files: ['/src/overlay-messages.js', '/src/screen-qr-overlay.js'],
         });
         return { ok: true };
       } catch (err) {
@@ -2423,7 +2524,7 @@ async function handleMessage(msg, sender = null) {
         username: username.slice(0, 300),
         password: password.slice(0, 2000),
         mode: updateTarget ? 'update' : 'save',
-        existingId: updateTarget?.id || null,
+        existing: updateTarget,
         expiresAt: Date.now() + PENDING_LOGIN_TTL_MS,
       };
       pendingLoginByTab.set(tabId, record);
@@ -2476,9 +2577,12 @@ async function handleMessage(msg, sender = null) {
       if (!Array.isArray(session.data.passwords)) session.data.passwords = [];
       const finalUser = typeof msg.username === 'string' ? msg.username.trim().slice(0, 300) : rec.username;
 
-      if (rec.mode === 'update' && rec.existingId) {
+      if (rec.mode === 'update') {
+        if (!rec.existing || rec.existing.touchRequired || !session.data.passwords.includes(rec.existing)) {
+          throw new Error('This section changed. Refresh before editing.');
+        }
         const passwords = session.data.passwords.map((p) =>
-          p.id === rec.existingId
+          p === rec.existing
             ? { ...p, username: finalUser || p.username, password: rec.password, updatedAt: Date.now() }
             : p
         );
@@ -2700,7 +2804,7 @@ async function handleMessage(msg, sender = null) {
       };
       await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
       scheduleAutoLock();
-      return { ok: true, item, data: session.data };
+      return { ok: true, item, data: popupData(session.data) };
     }
 
     case 'DELETE_TOTP': {
@@ -2708,7 +2812,7 @@ async function handleMessage(msg, sender = null) {
       const totp = (session.data.totp || []).filter(t => t.id !== msg.id);
       await persistCurrentSession({patch:{totp}});
       scheduleAutoLock();
-      return { ok: true, data: session.data };
+      return { ok: true, data: popupData(session.data) };
     }
 
     case 'ABSORB_COOKIES': {
@@ -2716,7 +2820,7 @@ async function handleMessage(msg, sender = null) {
       const res = await captureCookiesIntoVault({ wipeAfter: Boolean(msg.wipeAfter) });
       scheduleAutoLock();
       const liveStats = await getLiveBrowserStats();
-      return { ok: !res.error, ...res, liveStats, data: session.data };
+      return { ok: !res.error, ...res, liveStats, data: popupData(session.data) };
     }
 
     case 'RESTORE_COOKIES': {
@@ -2753,7 +2857,7 @@ async function handleMessage(msg, sender = null) {
       await persistCurrentSession({patch:{cookies}});
       scheduleAutoLock();
       const liveStats = await getLiveBrowserStats();
-      return { ok: true, liveStats, data: session.data };
+      return { ok: true, liveStats, data: popupData(session.data) };
     }
 
     case 'IMPORT_ITEMS': {
@@ -2831,7 +2935,7 @@ async function handleMessage(msg, sender = null) {
         added.notes++;
       }
 
-      await persistCurrentSession({patch});
+      await persistCurrentSession({patch, action:'import'});
       scheduleAutoLock();
       return { ok: true, added, duplicates };
     }
@@ -2843,13 +2947,16 @@ async function handleMessage(msg, sender = null) {
           (field === 'settings' ? !value || typeof value !== 'object' || Array.isArray(value) : !Array.isArray(value))) {
         throw new Error('Invalid vault section.');
       }
-      if (JSON.stringify(before) !== JSON.stringify(session.data[field])) {
+      let next = value;
+      if (field === 'passwords') {
+        next = popupPasswords(session.data.passwords, before, value);
+      } else if (JSON.stringify(before) !== JSON.stringify(session.data[field])) {
         throw new Error('This section changed. Refresh before editing.');
       }
-      await persistCurrentSession({patch:{[field]:value}});
+      await persistCurrentSession({patch:{[field]:next}});
       scheduleAutoLock();
       updateBadge();
-      return { ok: true, data: session.data };
+      return { ok: true, data: popupData(session.data) };
     }
 
     case 'ABSORB_HISTORY': {
@@ -2857,7 +2964,7 @@ async function handleMessage(msg, sender = null) {
       const res = await captureHistoryIntoVault({ wipeAfter: Boolean(msg.wipeAfter) });
       scheduleAutoLock();
       const liveStats = await getLiveBrowserStats();
-      return { ok: true, added: res.added, warning:res.warning, liveStats, data: session.data };
+      return { ok: true, added: res.added, warning:res.warning, liveStats, data: popupData(session.data) };
     }
 
     case 'RESTORE_HISTORY': {
@@ -2903,7 +3010,7 @@ async function handleMessage(msg, sender = null) {
       scheduleAutoLock();
       const warning = msg.wipeAfter && removed < found.length
         ? 'Duplicate, changed or protected bookmarks were left in the browser.' : null;
-      return {ok:true, added:added.length, removed, warning, data:session.data};
+      return {ok:true, added:added.length, removed, warning, data:popupData(session.data)};
     }
 
     case 'WIPE_BROWSER_NOW': {
@@ -2974,16 +3081,19 @@ async function handleMessage(msg, sender = null) {
       return { ok: true, activeTabIsGhost: false, activeGhostCount: 0, ...res };
     }
 
+    case 'DOWNLOAD_BYTES':
     case 'EXPORT_VAULT': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
+      if (msg.type === 'DOWNLOAD_BYTES' && sender) throw new Error('Unauthorized sender.');
+      if (!session.unlocked) throw new Error('Vault is locked.');
       const { bytes } = await loadContainer(session.base);
-      if (!bytes) return { ok: false, error: 'No vault available to export.' };
+      if (!bytes) throw new Error('No vault available to export.');
+      if (msg.type === 'DOWNLOAD_BYTES') return bytes;
       return { ok: true, b64: bytesToBase64(bytes) };
     }
 
     case 'IMPORT_VAULT':
     case 'RESTORE_BACKUP':
-      return exclusiveWrite(() => restoreVault(msg));
+      return exclusiveWrite(() => restoreVault(msg, upload));
 
     case 'RESET_ALL':
       return exclusiveWrite(async () => {

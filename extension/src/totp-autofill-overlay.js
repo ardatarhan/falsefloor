@@ -240,7 +240,7 @@
     activeTarget = null;
   }
 
-  function showCard(target, entries) {
+  function showCard(target, entries, msg) {
     removeCard();
     if (!entries || entries.length === 0) return;
 
@@ -477,7 +477,7 @@
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'close-btn';
-    closeBtn.title = 'Dismiss';
+    closeBtn.title = msg('Dismiss');
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => {
       if (activeTarget?.anchor) dismissedAnchors.add(activeTarget.anchor);
@@ -501,12 +501,14 @@
     prevBtn.type = 'button';
     prevBtn.className = 'sw-btn';
     prevBtn.textContent = '‹';
+    prevBtn.title = msg('Previous account');
     const swCount = document.createElement('span');
     swCount.className = 'sw-count';
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'sw-btn';
     nextBtn.textContent = '›';
+    nextBtn.title = msg('Next account');
     switcher.append(prevBtn, swCount, nextBtn);
     metaRow.append(meta, switcher);
 
@@ -542,11 +544,11 @@
     const fillBtn = document.createElement('button');
     fillBtn.type = 'button';
     fillBtn.className = 'btn btn-primary';
-    fillBtn.textContent = 'Fill code';
+    fillBtn.textContent = msg('Fill code');
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn btn-ghost';
-    copyBtn.textContent = 'Copy';
+    copyBtn.textContent = msg('Copy');
     actions.append(fillBtn, copyBtn);
 
     card.append(head, metaRow, codeBox, actions);
@@ -589,9 +591,9 @@
       const cur = activeEntries[selectedIdx];
       if (!cur?.totp?.code) return;
       const ok = fillOtpTarget(activeTarget, cur.totp.code);
-      fillBtn.textContent = ok ? '✓ Filled' : 'Not found';
+      fillBtn.textContent = ok ? msg('✓ Filled') : msg('Not found');
       setTimeout(() => {
-        if (fillBtn.isConnected) fillBtn.textContent = 'Fill code';
+        if (fillBtn.isConnected) fillBtn.textContent = msg('Fill code');
       }, 1400);
     });
 
@@ -600,12 +602,12 @@
       if (!cur?.totp?.code) return;
       try {
         await navigator.clipboard.writeText(cur.totp.code);
-        copyBtn.textContent = '✓ Copied';
+        copyBtn.textContent = msg('✓ Copied');
       } catch {
-        copyBtn.textContent = 'Failed';
+        copyBtn.textContent = msg('Failed');
       }
       setTimeout(() => {
-        if (copyBtn.isConnected) copyBtn.textContent = 'Copy';
+        if (copyBtn.isConnected) copyBtn.textContent = msg('Copy');
       }, 1400);
     });
 
@@ -660,7 +662,8 @@
         if (hostEl) removeCard();
         return;
       }
-      showCard(target, res.entries);
+      const msg = globalThis.__ffOverlayMessages ? await globalThis.__ffOverlayMessages(sendMsg) : (text) => text;
+      showCard(target, res.entries, msg);
     } catch {
       // Vault locked or extension reloaded
       if (hostEl) removeCard();

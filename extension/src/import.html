@@ -44,9 +44,9 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
           </div>
           <div class="drop-title">Drop your export file here</div>
-          <div class="drop-sub">or <span class="drop-link">browse your computer</span> · CSV or JSON</div>
+          <div class="drop-sub"><span class="drop-link">Browse files</span> · CSV / JSON</div>
+          <input id="imp-file" type="file" accept=".csv,.json,.txt,text/csv,application/json" />
         </label>
-        <input id="imp-file" type="file" accept=".csv,.json,.txt,text/csv,application/json" class="hidden" />
 
         <div class="group-label">Supported apps</div>
         <div class="group" id="imp-sources"></div>
@@ -93,7 +93,7 @@
         </div>
       </section>
 
-      <div id="imp-error" class="error-box hidden"></div>
+      <div id="imp-error" role="alert" class="error-box hidden"></div>
     </main>
 
     <footer class="imp-foot" id="imp-foot">

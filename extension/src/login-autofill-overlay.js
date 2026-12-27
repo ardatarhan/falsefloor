@@ -111,7 +111,7 @@
     currentMode = null;
   }
 
-  function createCardShell(badgeText, onClose) {
+  function createCardShell(msg, badgeText, onClose) {
     removeCard();
     const existing = document.getElementById(HOST_ID);
     if (existing) existing.remove();
@@ -247,14 +247,14 @@
     bName.textContent = 'Falsefloor';
     const badge = document.createElement('span');
     badge.className = 'badge';
-    badge.textContent = badgeText;
+    badge.textContent = msg(badgeText);
     brand.append(emblem, bName, badge);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'close-btn';
     closeBtn.textContent = '✕';
-    closeBtn.title = 'Dismiss';
+    closeBtn.title = msg('Dismiss');
     closeBtn.addEventListener('click', onClose);
     head.append(brand, closeBtn);
 
@@ -264,10 +264,11 @@
     return card;
   }
 
-  function showSavePrompt(pending) {
+  async function showSavePrompt(pending) {
+    const msg = globalThis.__ffOverlayMessages ? await globalThis.__ffOverlayMessages(sendMsg) : (text) => text;
     currentMode = 'save';
     const isUpdate = pending.mode === 'update';
-    const card = createCardShell(isUpdate ? 'Update' : 'Save', async () => {
+    const card = createCardShell(msg, isUpdate ? 'Update' : 'Save', async () => {
       await sendMsg({ type: 'DISMISS_PENDING_LOGIN' }).catch(() => {});
       removeCard();
     });
@@ -275,7 +276,7 @@
     const titleWrap = document.createElement('div');
     const title = document.createElement('div');
     title.className = 'title';
-    title.textContent = isUpdate ? 'Update saved password?' : 'Save password in Falsefloor?';
+    title.textContent = isUpdate ? msg('Update saved password?') : msg('Save password in Falsefloor?');
     const sub = document.createElement('div');
     sub.className = 'sub';
     sub.textContent = pending.host || window.location.hostname;
@@ -285,16 +286,16 @@
     box.className = 'box';
     const uLbl = document.createElement('div');
     uLbl.className = 'field-lbl';
-    uLbl.textContent = 'Username / Email';
+    uLbl.textContent = msg('Username / Email');
     const uInp = document.createElement('input');
     uInp.type = 'text';
     uInp.className = 'field-inp';
     uInp.value = pending.username || '';
-    uInp.placeholder = 'Optional username';
+    uInp.placeholder = msg('Optional username');
 
     const pLbl = document.createElement('div');
     pLbl.className = 'field-lbl';
-    pLbl.textContent = 'Password';
+    pLbl.textContent = msg('Password');
     const pDots = document.createElement('div');
     pDots.className = 'pw-dots';
     pDots.textContent = '•'.repeat(Math.max(8, Math.min(18, Number(pending.passwordLength) || 10)));
@@ -305,17 +306,17 @@
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'btn btn-primary';
-    saveBtn.textContent = isUpdate ? 'Update password' : 'Save password';
+    saveBtn.textContent = isUpdate ? msg('Update password') : msg('Save password');
     saveBtn.addEventListener('click', async () => {
       saveBtn.disabled = true;
-      saveBtn.textContent = 'Saving...';
+      saveBtn.textContent = msg('Saving...');
       try {
         const res = await sendMsg({
           type: 'CONFIRM_PENDING_LOGIN',
           username: uInp.value.trim(),
         });
         if (res && res.ok) {
-          saveBtn.textContent = isUpdate ? '✓ Updated' : '✓ Saved';
+          saveBtn.textContent = isUpdate ? msg('✓ Updated') : msg('✓ Saved');
           setTimeout(removeCard, 850);
           return;
         }
@@ -323,13 +324,13 @@
         // Ignore
       }
       saveBtn.disabled = false;
-      saveBtn.textContent = isUpdate ? 'Update password' : 'Save password';
+      saveBtn.textContent = isUpdate ? msg('Update password') : msg('Save password');
     });
 
     const skipBtn = document.createElement('button');
     skipBtn.type = 'button';
     skipBtn.className = 'btn btn-ghost';
-    skipBtn.textContent = 'Not now';
+    skipBtn.textContent = msg('Not now');
     skipBtn.addEventListener('click', async () => {
       await sendMsg({ type: 'DISMISS_PENDING_LOGIN' }).catch(() => {});
       removeCard();
@@ -339,12 +340,13 @@
     card.append(titleWrap, box, actions);
   }
 
-  function showAutofillPrompt(fields, entries) {
+  async function showAutofillPrompt(fields, entries) {
+    const msg = globalThis.__ffOverlayMessages ? await globalThis.__ffOverlayMessages(sendMsg) : (text) => text;
     currentMode = 'autofill';
     activePassInput = fields.passInput;
     let idx = 0;
 
-    const card = createCardShell('Login', () => {
+    const card = createCardShell(msg, 'Login', () => {
       if (activePassInput) dismissedAutofillInputs.add(activePassInput);
       removeCard();
     });
@@ -365,12 +367,14 @@
     prevBtn.type = 'button';
     prevBtn.className = 'sw-btn';
     prevBtn.textContent = '‹';
+    prevBtn.title = msg('Previous account');
     const swCount = document.createElement('span');
     swCount.className = 'sw-count';
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'sw-btn';
     nextBtn.textContent = '›';
+    nextBtn.title = msg('Next account');
     switcher.append(prevBtn, swCount, nextBtn);
     metaRow.append(meta, switcher);
 
@@ -379,11 +383,11 @@
     const fillBtn = document.createElement('button');
     fillBtn.type = 'button';
     fillBtn.className = 'btn btn-primary';
-    fillBtn.textContent = 'Fill login';
+    fillBtn.textContent = msg('Fill login');
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'btn btn-ghost';
-    closeBtn.textContent = 'Dismiss';
+    closeBtn.textContent = msg('Dismiss');
     closeBtn.addEventListener('click', () => {
       if (activePassInput) dismissedAutofillInputs.add(activePassInput);
       removeCard();
@@ -396,7 +400,7 @@
       const cur = entries[idx] || entries[0];
       if (!cur) return;
       titleEl.textContent = cur.title || window.location.hostname;
-      userEl.textContent = cur.username || 'Saved account';
+      userEl.textContent = cur.username || msg('Saved account');
       switcher.classList.toggle('hidden', entries.length <= 1);
       swCount.textContent = `${idx + 1}/${entries.length}`;
     };
@@ -429,7 +433,7 @@
           }
           // Remember we just autofilled this credential so submitting it won't re-prompt Save
           lastAutofilledSignature = `${res.username || ''}|${res.password || ''}`;
-          fillBtn.textContent = '✓ Filled';
+          fillBtn.textContent = msg('✓ Filled');
           setTimeout(() => {
             if (activePassInput) dismissedAutofillInputs.add(activePassInput);
             removeCard();
@@ -475,7 +479,7 @@
         title: document.title || window.location.hostname,
       });
       if (res && res.ok && res.pending) {
-        showSavePrompt(res.pending);
+        await showSavePrompt(res.pending);
       }
     } catch {
       // Ignore if vault locked
@@ -567,7 +571,7 @@
       if (currentMode !== 'save') {
         const pendRes = await sendMsg({ type: 'GET_PENDING_LOGIN_FOR_TAB' });
         if (pendRes && pendRes.ok && pendRes.pending) {
-          showSavePrompt(pendRes.pending);
+          await showSavePrompt(pendRes.pending);
           return;
         }
       }
@@ -589,7 +593,7 @@
         if (currentMode === 'autofill') removeCard();
         return;
       }
-      showAutofillPrompt(fields, res.entries);
+      await showAutofillPrompt(fields, res.entries);
     } catch {
       if (currentMode === 'autofill') removeCard();
     } finally {

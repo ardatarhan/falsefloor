@@ -1,6 +1,13 @@
+import './theme-boot.js';
+import { initLanguage, translatePage, translator } from './i18n.js';
+import { translateError } from './errors.js';
+import messages from './tools-messages.js';
 import { api } from './storage.js';
 import { generateTotp, parseOtpAuthUri } from './totp.js';
 
+await initLanguage();
+translatePage(messages);
+const t = translator(messages);
 const $ = (id) => document.getElementById(id);
 
 let activeMode = 'camera';
@@ -115,7 +122,7 @@ async function handleDecodedStrings(codes) {
     }
   }
   if (codes.length > 0) {
-    showError('QR code read, but it does not contain a 2FA (otpauth://totp) secret.');
+    showError(t('QR code read, but it does not contain a 2FA (otpauth://totp) secret.'));
   }
   return false;
 }
@@ -126,7 +133,7 @@ async function saveAndShowResult(parsed) {
 
   const res = await sendMsg({ type: 'ADD_TOTP', entry: parsed });
   if (!res || !res.ok) {
-    showError(res?.error || 'Vault is locked. Unlock Falsefloor first.');
+    showError(res?.error ? translateError(res.error) : t('Vault is locked. Unlock Falsefloor first.'));
     return;
   }
 
@@ -167,10 +174,10 @@ async function startCamera() {
   showError('');
   $('camera-fallback').classList.add('hidden');
   $('camera-frame').classList.remove('detected');
-  $('camera-status').textContent = 'Starting camera...';
+  $('camera-status').textContent = t('Starting camera...');
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    $('camera-err-text').textContent = 'Camera access is not supported in this browser.';
+    $('camera-err-text').textContent = t('Camera access is not supported in this browser.');
     $('camera-fallback').classList.remove('hidden');
     return;
   }
@@ -183,16 +190,16 @@ async function startCamera() {
     const video = $('qr-video');
     video.srcObject = mediaStream;
     await video.play();
-    $('camera-status').textContent = 'Hold the QR code inside the square';
+    $('camera-status').textContent = t('Hold the QR code inside the square');
 
     scanLoopTimer = setInterval(scanCameraFrame, 350);
   } catch (err) {
     $('camera-err-text').textContent =
       err?.name === 'NotAllowedError'
-        ? 'Camera permission denied. Grant access and retry, or use the "Screen" tab.'
-        : `Could not open camera: ${err?.message || 'Unknown error'}`;
+        ? t('Camera permission denied. Grant access and retry, or use the "Screen" tab.')
+        : t('Could not open camera: {error}', { error: err?.message || t('Unknown error') });
     $('camera-fallback').classList.remove('hidden');
-    $('camera-status').textContent = 'Camera unavailable';
+    $('camera-status').textContent = t('Camera unavailable');
   }
 }
 
@@ -225,7 +232,7 @@ async function scanCameraFrame() {
       }
     }
   } catch (err) {
-    $('camera-status').textContent = err?.message || 'Scan error';
+    $('camera-status').textContent = err?.message ? translateError(err.message) : t('Scan error');
   } finally {
     isDecoding = false;
   }
@@ -234,11 +241,11 @@ async function scanCameraFrame() {
 // --- SCREEN CAPTURE MODE ---
 async function captureActiveScreen() {
   showError('');
-  $('screen-status').textContent = 'Capturing active tab...';
+  $('screen-status').textContent = t('Capturing active tab...');
   const res = await sendMsg({ type: 'CAPTURE_TAB_FOR_QR' });
   if (!res || !res.ok || !res.dataUrl) {
-    showError(res?.error || 'Could not capture screenshot.');
-    $('screen-status').textContent = 'Try again';
+    showError(res?.error ? translateError(res.error) : t('Could not capture screenshot.'));
+    $('screen-status').textContent = t('Try again');
     return;
   }
 
@@ -252,7 +259,7 @@ async function captureActiveScreen() {
     $('screen-actions').classList.remove('hidden');
 
     // First auto-scan the entire captured tab immediately!
-    $('screen-status').textContent = 'Searching for QR code...';
+    $('screen-status').textContent = t('Searching for QR code...');
     const canvas = $('work-canvas');
     const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
     canvas.width = Math.round(img.naturalWidth * scale);
@@ -263,10 +270,10 @@ async function captureActiveScreen() {
       const codes = await decodeCanvasForQr(canvas);
       const found = await handleDecodedStrings(codes);
       if (!found) {
-        $('screen-status').textContent = 'Not detected automatically — drag the square over the QR and click "Scan square"';
+        $('screen-status').textContent = t('Not detected automatically — drag the square over the QR and click "Scan square"');
       }
     } catch (err) {
-      showError(err?.message || 'Scan error');
+      showError(err?.message ? translateError(err.message) : t('Scan error'));
     }
   };
   img.src = res.dataUrl;
@@ -308,7 +315,7 @@ async function scanSelectedCropBox() {
   );
 
   if (sw < 20 || sh < 20) {
-    showError('Drag the square over the image.');
+    showError(t('Drag the square over the image.'));
     return;
   }
 
@@ -321,10 +328,10 @@ async function scanSelectedCropBox() {
     const codes = await decodeCanvasForQr(canvas);
     const ok = await handleDecodedStrings(codes);
     if (!ok && codes.length === 0) {
-      showError('No QR code found inside the square. Align it directly over the QR code.');
+      showError(t('No QR code found inside the square. Align it directly over the QR code.'));
     }
   } catch (err) {
-    showError(err?.message || 'Scan error');
+    showError(err?.message ? translateError(err.message) : t('Scan error'));
   }
 }
 
@@ -376,6 +383,7 @@ function setMode(mode) {
   $('pane-result').classList.add('hidden');
   document.querySelectorAll('.mode-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.mode === mode);
+    b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
   });
   $('pane-camera').classList.toggle('hidden', mode !== 'camera');
   $('pane-screen').classList.toggle('hidden', mode !== 'screen');
@@ -408,7 +416,7 @@ $('form-manual-totp').addEventListener('submit', async (e) => {
     if (customAccount) parsed.account = customAccount;
     await saveAndShowResult(parsed);
   } catch (err) {
-    showError(err?.message || 'Invalid 2FA key');
+    showError(err?.message ? translateError(err.message) : t('Invalid 2FA key'));
   }
 });
 
@@ -434,10 +442,10 @@ $('file-qr-input').addEventListener('change', async (e) => {
       const codes = await decodeCanvasForQr(canvas);
       const ok = await handleDecodedStrings(codes);
       if (!ok && codes.length === 0) {
-        showError('No QR code found in the uploaded image.');
+        showError(t('No QR code found in the uploaded image.'));
       }
     } catch (err) {
-      showError(err?.message || 'Could not scan image');
+      showError(err?.message ? translateError(err.message) : t('Could not scan image'));
     }
   };
   img.src = url;
@@ -446,11 +454,11 @@ $('file-qr-input').addEventListener('change', async (e) => {
 $('btn-copy-res').addEventListener('click', async () => {
   if (!activeTotpEntry) return;
   try {
-    const t = await generateTotp(activeTotpEntry);
-    await navigator.clipboard.writeText(t.code);
-    showToast('2FA code copied');
+    const result = await generateTotp(activeTotpEntry);
+    await navigator.clipboard.writeText(result.code);
+    showToast(t('2FA code copied'));
   } catch {
-    showToast('Copy failed');
+    showToast(t('Copy failed'));
   }
 });
 

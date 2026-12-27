@@ -1,4 +1,9 @@
 import { makeSiteIcon } from './brand-icons.js';
+import { initLanguage, locale, setLanguage, translatePage, translator } from './i18n.js';
+import { translateError } from './errors.js';
+import staticMessages from './popup-static-messages.js';
+import vaultMessages from './vault-messages.js';
+import settingsMessages from './settings-messages.js';
 import {
   closeFloating,
   initWidgets,
@@ -9,7 +14,14 @@ import {
 } from './widgets.js';
 import { base64ToBytes, bytesToBase64, generateId, generatePasskey, generatePassword, validContainerSize } from './crypto.js';
 import { api } from './storage.js';
+import { downloadVault, uploadVault } from './vault-transfer.js';
 import { generateTotp, parseOtpAuthUri } from './totp.js';
+
+const t = translator({...staticMessages, ...vaultMessages, ...settingsMessages,
+  'Could not save language.': ['Dil kaydedilemedi.', 'Sprache konnte nicht gespeichert werden.', 'Impossible d’enregistrer la langue.', 'No se pudo guardar el idioma.', 'Не удалось сохранить язык.'],
+});
+let languagePreference = await initLanguage();
+const translateMarkup = translatePage(staticMessages);
 
 let vaultData = null;
 let storageInfo = null;
@@ -133,7 +145,7 @@ function evaluateStrength(pwd) {
   if (/\d/.test(pwd) && /[^A-Za-z0-9]/.test(pwd)) score++;
   score = Math.max(1, Math.min(4, score));
   const labels = ['', 'Weak', 'Fair', 'Strong', 'Very strong'];
-  return { score, label: labels[score] };
+  return { score, label: t(labels[score]) };
 }
 
 function updateStrengthBar(barId, pwd, labelId = null) {
@@ -151,9 +163,13 @@ function updateStrengthBar(barId, pwd, labelId = null) {
 async function sendMsg(msg) {
   try {
     const res = await requestMessage(msg);
-    return res || { ok: false, error: 'No response from the extension' };
+    if (!res) return {ok:false, error:translateError('No response from the extension')};
+    if (res.error) res.error = translateError(res.error);
+    if (res.warning) res.warning = translateError(res.warning);
+    if (res.storage?.warning) res.storage.warning = translateError(res.storage.warning);
+    return res;
   } catch (error) {
-    return { ok: false, error: error.message || 'Connection error' };
+    return { ok: false, error: translateError(error.message || 'Connection error') };
   }
 }
 
@@ -181,11 +197,11 @@ function showToast(text, duration = 2600) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), duration);
 }
 
-async function copySecret(text, label = 'Copied') {
+async function copySecret(text, label = t('Copied')) {
   try {
     await navigator.clipboard.writeText(text);
     const secs = Number(vaultData?.settings?.clipboardClearSeconds) || 20;
-    showToast(`${label} • clipboard clears in ${secs}s`);
+    showToast(t('{label} • clipboard clears in {secs}s', { label, secs }));
     if (clipboardTimer) clearTimeout(clipboardTimer);
     clipboardTimer = setTimeout(async () => {
       try {
@@ -195,7 +211,7 @@ async function copySecret(text, label = 'Copied') {
       }
     }, secs * 1000);
   } catch {
-    showToast('Clipboard access denied');
+    showToast(t('Clipboard access denied'));
   }
 }
 
@@ -219,11 +235,11 @@ function setPillText(pillId, text) {
 }
 
 function formatStorageLabel(st) {
-  if (!st) return 'Local';
+  if (!st) return t('Local');
   if (st.mode === 'native') {
     return st.vaultPath;
   }
-  return 'Browser Storage';
+  return t('Browser Storage');
 }
 
 function updateStatsStrip() {
@@ -241,8 +257,8 @@ function emptyView(opts) {
   if (searchQuery) {
     return makeEmptyState({
       icon: 'search',
-      title: 'No results',
-      text: 'No entries match your search.',
+      title: t('No results'),
+      text: t('No entries match your search.'),
     });
   }
   return makeEmptyState(opts);
@@ -345,19 +361,19 @@ function fillCredentialsInPage(username, password) {
 async function autofillPassword(item) {
   await refreshActiveTab();
   if (!activeTab) {
-    showToast('No open web page to autofill');
+    showToast(t('No open web page to autofill'));
     return;
   }
   const isInsecureHttp =
     activeTab.url.startsWith('http://') &&
     !['localhost', '127.0.0.1'].includes(activeTab.host);
   if (isInsecureHttp) {
-    if (!confirm(`This page uses unencrypted HTTP (${activeTab.host}). Autofill anyway?`)) {
+    if (!confirm(t('This page uses unencrypted HTTP ({host}). Autofill anyway?', { host: activeTab.host }))) {
       return;
     }
   }
   if (!api.scripting || typeof api.scripting.executeScript !== 'function') {
-    showToast('Autofill is not supported in this browser');
+    showToast(t('Autofill is not supported in this browser'));
     return;
   }
   try {
@@ -368,12 +384,12 @@ async function autofillPassword(item) {
     });
     const res = results?.[0]?.result;
     if (res && (res.filledUser || res.filledPass)) {
-      showToast('Autofilled');
+      showToast(t('Autofilled'));
     } else {
-      showToast('No login form found on this page');
+      showToast(t('No login form found on this page'));
     }
   } catch {
-    showToast('Cannot autofill on this page');
+    showToast(t('Cannot autofill on this page'));
   }
 }
 
@@ -408,7 +424,7 @@ async function refreshState(successMessage = '') {
   const res = await sendMsg({ type: 'GET_STATUS' });
   const warning = res.warning || res.storage?.warning;
   if (!res.ok || typeof res.initialized !== 'boolean') {
-    $('status-error').textContent = [res.error || 'Could not read vault status', warning].filter(Boolean).join(' ');
+    $('status-error').textContent = [res.error || t('Could not read vault status'), warning].filter(Boolean).join(' ');
     showView('error');
     return;
   }
@@ -425,10 +441,10 @@ async function refreshState(successMessage = '') {
   liveStats = res.liveStats || { browserCookies: 0, browserHistory: 0 };
   const label = formatStorageLabel(storageInfo);
   const setupShortLabel =
-    storageInfo?.mode === 'native' ? 'Local disk · encrypted' : 'Browser storage · encrypted';
+    storageInfo?.mode === 'native' ? t('Local disk · encrypted') : t('Browser storage · encrypted');
   const lockShortLabel =
     storageInfo?.mode === 'native' && deviceBindInfo.enabled
-      ? 'Bound to this Mac · encrypted'
+      ? t('Bound to this Mac · encrypted')
       : setupShortLabel;
   setPillText('setup-storage-pill', setupShortLabel);
   setPillText('lock-storage-pill', lockShortLabel);
@@ -439,12 +455,12 @@ async function refreshState(successMessage = '') {
   const bioBtn = $('btn-unlock-bio');
   if (bioBtn) {
     bioBtn.classList.toggle('hidden', !(bioInfo.available && bioInfo.enrolled));
-    $('btn-unlock-bio-label').textContent = `Unlock with ${bioInfo.label || 'Touch ID'}`;
+    $('btn-unlock-bio-label').textContent = t('Unlock with {method}', { method: bioInfo.label || 'Touch ID' });
   }
   const bioRow = $('settings-bio-row');
   if (bioRow) {
     bioRow.classList.toggle('hidden', !bioInfo.available);
-    $('settings-bio-label').textContent = `Unlock with ${bioInfo.label || 'Touch ID'}`;
+    $('settings-bio-label').textContent = t('Unlock with {method}', { method: bioInfo.label || 'Touch ID' });
     $('toggle-bio-unlock').checked = Boolean(bioInfo.enrolled);
   }
   const bindRow = $('settings-device-bind-row');
@@ -478,7 +494,7 @@ async function persistVault(field, value) {
   const res = await sendMsg({ type: 'SAVE_DATA', field, before, value });
   if (!res.ok || !res.data) {
     await refreshState();
-    showToast(res.error || 'Save failed', 6000);
+    showToast(res.error || t('Save failed'), 6000);
     return false;
   }
   vaultData = res.data;
@@ -497,7 +513,7 @@ function removeEntry(field, id) {
 function saveEntry(field, existing, entry) {
   const items = vaultData[field] || [];
   if (existing && !items.some((item) => item.id === existing.id && JSON.stringify(item) === JSON.stringify(existing))) {
-    showToast('This entry changed. Reopen it before editing.');
+    showToast(t('This entry changed. Reopen it before editing.'));
     return false;
   }
   return persistVault(field, existing
@@ -516,17 +532,18 @@ function renderPasswords() {
   list.textContent = '';
   const items = (vaultData.passwords || [])
     .filter((p) => matchesSearch(p.title, p.username, p.url, p.notes))
-    .sort((a, b) => Number(isMatchingActiveSite(b)) - Number(isMatchingActiveSite(a)));
+    .sort((a, b) => Number(isMatchingActiveSite(b)) - Number(isMatchingActiveSite(a)) ||
+      Number(!!b.favorite) - Number(!!a.favorite));
 
   if (items.length === 0) {
     list.appendChild(
       emptyView({
         icon: 'vault',
-        title: 'No passwords yet',
-        text: 'Your credentials are encrypted and stored strictly on this computer.',
-        cta: 'Add first password',
+        title: t('No passwords yet'),
+        text: t('Your credentials are encrypted and stored strictly on this computer.'),
+        cta: t('Add first password'),
         onCta: () => openPasswordModal(),
-        secondary: { label: 'or import from another app', onClick: () => openImportWindow() },
+        secondary: { label: t('or import from another app'), onClick: () => openImportWindow() },
       })
     );
     return;
@@ -543,48 +560,51 @@ function renderPasswords() {
     titleRow.className = 'item-title-row';
     const title = document.createElement('div');
     title.className = 'item-title';
-    title.textContent = item.title || '(Untitled)';
+    title.textContent = item.title || t('(Untitled)');
     titleRow.appendChild(title);
     if (matched) {
       const badge = document.createElement('span');
       badge.className = 'match-tag';
-      badge.textContent = 'Match';
+      badge.textContent = t('Match');
       titleRow.appendChild(badge);
     }
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    sub.textContent = item.username || item.url || 'No username';
+    sub.textContent = item.username || item.url || t('No username');
     main.append(titleRow, sub);
 
     const actions = document.createElement('div');
     actions.className = 'item-actions';
-    actions.append(
-      makeIconBtn('bolt', 'Autofill active page', () => autofillPassword(item), 'fill-btn'),
-      makeIconBtn('key', 'Copy password', (_e, btn) => {
+    if (item.touchRequired) {
+      sub.textContent = 'Touch ID';
+      actions.append(makeIconBtn('key', t('Open vault manager'), () => openManager(`library?id=${encodeURIComponent(item.id)}`)));
+    } else actions.append(
+      makeIconBtn('bolt', t('Autofill active page'), () => autofillPassword(item), 'fill-btn'),
+      makeIconBtn('key', t('Copy password'), (_e, btn) => {
         flashCopied(btn);
-        copySecret(item.password || '', 'Password copied');
+        copySecret(item.password || '', t('Password copied'));
       }),
       makeIconBtn(
         'more',
-        'More actions',
+        t('More actions'),
         (e, btn) => {
           e.stopPropagation();
           openRowMenu(btn, [
             {
-              label: 'Copy username',
+              label: t('Copy username'),
               icon: 'user',
-              onClick: () => copySecret(item.username || '', 'Username copied'),
+              onClick: () => copySecret(item.username || '', t('Username copied')),
             },
-            { label: 'Edit', icon: 'edit', onClick: () => openPasswordModal(item) },
+            { label: t('Edit'), icon: 'edit', onClick: () => openPasswordModal(item) },
             '-',
             {
-              label: 'Delete',
+              label: t('Delete'),
               icon: 'trash',
               danger: true,
               onClick: async () => {
                 if (!(await removeEntry('passwords', item.id))) return;
                 renderPasswords();
-                showToast('Password deleted');
+                showToast(t('Password deleted'));
               },
             },
           ]);
@@ -611,9 +631,9 @@ function renderNotes() {
     list.appendChild(
       emptyView({
         icon: 'note',
-        title: 'No secure notes',
-        text: 'Store recovery codes and sensitive text inside your encrypted vault.',
-        cta: 'Add note',
+        title: t('No secure notes'),
+        text: t('Store recovery codes and sensitive text inside your encrypted vault.'),
+        cta: t('Add note'),
         onCta: () => openNoteModal(),
       })
     );
@@ -628,7 +648,7 @@ function renderNotes() {
     main.className = 'item-main';
     const title = document.createElement('div');
     title.className = 'item-title';
-    title.textContent = item.title || '(Note)';
+    title.textContent = item.title || t('(Note)');
     const sub = document.createElement('div');
     sub.className = 'item-sub';
     sub.textContent = (item.content || '').replace(/\s+/g, ' ').slice(0, 70);
@@ -637,18 +657,18 @@ function renderNotes() {
     const actions = document.createElement('div');
     actions.className = 'item-actions';
     actions.append(
-      makeIconBtn('copy', 'Copy note', (_e, btn) => {
+      makeIconBtn('copy', t('Copy note'), (_e, btn) => {
         flashCopied(btn);
-        copySecret(item.content || '', 'Note copied');
+        copySecret(item.content || '', t('Note copied'));
       }),
-      makeIconBtn('edit', 'Edit', () => openNoteModal(item)),
+      makeIconBtn('edit', t('Edit'), () => openNoteModal(item)),
       makeIconBtn(
         'trash',
-        'Delete',
+        t('Delete'),
         async () => {
           if (!(await removeEntry('notes', item.id))) return;
           renderNotes();
-          showToast('Note deleted');
+          showToast(t('Note deleted'));
         },
         'danger-hover'
       )
@@ -670,9 +690,9 @@ function renderBookmarks() {
     list.appendChild(
       emptyView({
         icon: 'bookmark',
-        title: 'No bookmarks',
-        text: 'Pull browser bookmarks into your vault or add a new link.',
-        cta: 'Add bookmark',
+        title: t('No bookmarks'),
+        text: t('Pull browser bookmarks into your vault or add a new link.'),
+        cta: t('Add bookmark'),
         onCta: () => openBookmarkModal(),
       })
     );
@@ -696,22 +716,22 @@ function renderBookmarks() {
     const actions = document.createElement('div');
     actions.className = 'item-actions';
     actions.append(
-      makeIconBtn('external', 'Open in new tab', () => {
+      makeIconBtn('external', t('Open in new tab'), () => {
         if (item.url && /^https?:\/\//i.test(item.url)) {
           api.tabs.create({ url: item.url });
         }
       }),
-      makeIconBtn('copy', 'Copy URL', (_e, btn) => {
+      makeIconBtn('copy', t('Copy URL'), (_e, btn) => {
         flashCopied(btn);
-        copySecret(item.url || '', 'URL copied');
+        copySecret(item.url || '', t('URL copied'));
       }),
       makeIconBtn(
         'trash',
-        'Delete',
+        t('Delete'),
         async () => {
           if (!(await removeEntry('bookmarks', item.id))) return;
           renderBookmarks();
-          showToast('Bookmark deleted');
+          showToast(t('Bookmark deleted'));
         },
         'danger-hover'
       )
@@ -729,8 +749,8 @@ function renderBookmarks() {
 function renderHistory() {
   $('toggle-history-vault').checked = vaultData.settings?.historyVaultEnabled !== false;
   $('toggle-history-shield').checked = Boolean(vaultData.settings?.historyShieldEnabled);
-  $('browser-history-count').textContent = String(liveStats.browserHistory || 0);
-  $('vault-history-count').textContent = String((vaultData.history || []).length);
+  $('browser-history-count').textContent = (liveStats.browserHistory || 0).toLocaleString(locale());
+  $('vault-history-count').textContent = (vaultData.history || []).length.toLocaleString(locale());
 
   const list = $('history-list');
   list.textContent = '';
@@ -740,8 +760,8 @@ function renderHistory() {
     list.appendChild(
       emptyView({
         icon: 'clock',
-        title: 'No vaulted history',
-        text: 'Visits are encrypted into your vault as you browse.',
+        title: t('No vaulted history'),
+        text: t('Visits are encrypted into your vault as you browse.'),
       })
     );
     return;
@@ -758,21 +778,21 @@ function renderHistory() {
     title.textContent = item.title || item.url;
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    const dt = item.visitedAt ? new Date(item.visitedAt).toLocaleString() : '';
+    const dt = item.visitedAt ? new Date(item.visitedAt).toLocaleString(locale()) : '';
     sub.textContent = `${dt} • ${item.url}`;
     main.append(title, sub);
 
     const actions = document.createElement('div');
     actions.className = 'item-actions';
     actions.append(
-      makeIconBtn('external', 'Open', () => {
+      makeIconBtn('external', t('Open'), () => {
         if (item.url && /^https?:\/\//i.test(item.url)) {
           api.tabs.create({ url: item.url });
         }
       }),
       makeIconBtn(
         'trash',
-        'Delete',
+        t('Delete'),
         async () => {
           if (!(await removeEntry('history', item.id))) return;
           renderHistory();
@@ -793,7 +813,9 @@ function renderHistory() {
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button';
     moreBtn.className = 'btn btn-ghost btn-sm';
-    moreBtn.textContent = `Show more (${historyVisibleLimit} / ${items.length})`;
+    moreBtn.textContent = t('Show more ({shown} / {total})', {
+      shown: historyVisibleLimit.toLocaleString(locale()), total: items.length.toLocaleString(locale()),
+    });
     moreBtn.addEventListener('click', () => {
       historyVisibleLimit += 150;
       renderHistory();
@@ -806,8 +828,8 @@ function renderCookies() {
   $('toggle-cookie-vault').checked = vaultData.settings?.cookieVaultEnabled !== false;
   $('toggle-auto-reload').checked = vaultData.settings?.autoReloadTabsOnUnlock !== false;
   const cookies = vaultData.cookies || [];
-  $('cookies-count').textContent = String(cookies.length);
-  $('browser-cookies-count').textContent = String(liveStats.browserCookies || 0);
+  $('cookies-count').textContent = cookies.length.toLocaleString(locale());
+  $('browser-cookies-count').textContent = (liveStats.browserCookies || 0).toLocaleString(locale());
 
   const list = $('cookies-list');
   list.textContent = '';
@@ -827,8 +849,8 @@ function renderCookies() {
     list.appendChild(
       emptyView({
         icon: 'cookie',
-        title: 'No saved sessions',
-        text: 'As you sign in to websites, session cookies encrypt and appear here.',
+        title: t('No saved sessions'),
+        text: t('As you sign in to websites, session cookies encrypt and appear here.'),
       })
     );
     return;
@@ -845,7 +867,7 @@ function renderCookies() {
     title.textContent = dom;
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    sub.textContent = `${count} cookie${count === 1 ? '' : 's'}`;
+    sub.textContent = count === 1 ? t('1 cookie') : t('{count} cookies', { count: count.toLocaleString(locale()) });
     main.append(title, sub);
 
     const actions = document.createElement('div');
@@ -853,7 +875,7 @@ function renderCookies() {
     actions.append(
       makeIconBtn(
         'refresh',
-        'Restore cookies for this site',
+        t('Restore cookies for this site'),
         async (_e, btn) => {
           const ok = await ensureCookiePermission();
           if (!ok) return;
@@ -862,12 +884,14 @@ function renderCookies() {
             if (res.liveStats) liveStats = res.liveStats;
             renderCookies();
             flashCopied(btn);
-            showToast(`${dom}: restored ${res.restored}/${res.requested} cookies`);
+            showToast(t('{domain}: restored {restored}/{requested} cookies', {
+              domain: dom, restored: res.restored, requested: res.requested,
+            }));
           }
         },
         'fill-btn'
       ),
-      makeIconBtn('external', 'Restore cookies and open site', async () => {
+      makeIconBtn('external', t('Restore cookies and open site'), async () => {
         const ok = await ensureCookiePermission();
         if (!ok) return;
         const res = await sendMsg({ type: 'RESTORE_DOMAIN_COOKIES', domain: dom, openTab: true });
@@ -878,7 +902,7 @@ function renderCookies() {
       }),
       makeIconBtn(
         'trash',
-        'Delete site cookies from vault',
+        t('Delete site cookies from vault'),
         async () => {
           const res = await sendMsg({ type: 'DELETE_DOMAIN_COOKIES', domain: dom });
           if (res.ok) {
@@ -886,7 +910,7 @@ function renderCookies() {
             if (res.liveStats) liveStats = res.liveStats;
             updateStatsStrip();
             renderCookies();
-            showToast(`Removed cookies for ${dom}`);
+            showToast(t('Removed cookies for {domain}', { domain: dom }));
           }
         },
         'danger-hover'
@@ -939,9 +963,9 @@ function renderPasskeys() {
     list.appendChild(
       emptyView({
         icon: 'key',
-        title: 'No passkeys yet',
-        text: 'Generate ES256 WebAuthn passkeys for passwordless sign-in.',
-        cta: 'Generate',
+        title: t('No passkeys yet'),
+        text: t('Generate ES256 WebAuthn passkeys for passwordless sign-in.'),
+        cta: t('Generate'),
         onCta: () => openPasskeyModal(),
       })
     );
@@ -956,7 +980,7 @@ function renderPasskeys() {
     main.className = 'item-main';
     const title = document.createElement('div');
     title.className = 'item-title';
-    title.textContent = item.title || item.rpId || 'Passkey';
+    title.textContent = item.title || item.rpId || t('Passkey');
     const sub = document.createElement('div');
     sub.className = 'item-sub';
     sub.textContent = `${item.rpId || '—'} • ${item.userName || '—'} • ${item.algorithm || 'ES256'}`;
@@ -965,21 +989,21 @@ function renderPasskeys() {
     const actions = document.createElement('div');
     actions.className = 'item-actions';
     actions.append(
-      makeIconBtn('key', 'Copy Credential ID', (_e, btn) => {
+      makeIconBtn('key', t('Copy Credential ID'), (_e, btn) => {
         flashCopied(btn);
-        copySecret(item.credentialId || '', 'Credential ID copied');
+        copySecret(item.credentialId || '', t('Credential ID copied'));
       }),
-      makeIconBtn('copy', 'Copy Public Key (PEM)', (_e, btn) => {
+      makeIconBtn('copy', t('Copy Public Key (PEM)'), (_e, btn) => {
         flashCopied(btn);
-        copySecret(item.publicKeyPem || '', 'Public Key copied');
+        copySecret(item.publicKeyPem || '', t('Public Key copied'));
       }),
       makeIconBtn(
         'trash',
-        'Delete',
+        t('Delete'),
         async () => {
           if (!(await removeEntry('passkeys', item.id))) return;
           renderPasskeys();
-          showToast('Passkey deleted');
+          showToast(t('Passkey deleted'));
         },
         'danger-hover'
       )
@@ -1018,9 +1042,9 @@ function renderTotpList() {
     list.appendChild(
       emptyView({
         icon: 'shield',
-        title: 'No 2FA codes',
-        text: 'Scan a QR code directly from any webpage to add a live TOTP authenticator.',
-        cta: 'Scan QR',
+        title: t('No 2FA codes'),
+        text: t('Scan a QR code directly from any webpage to add a live TOTP authenticator.'),
+        cta: t('Scan QR'),
         onCta: () => $('btn-open-qr-scanner').click(),
       })
     );
@@ -1035,7 +1059,7 @@ function renderTotpList() {
     main.className = 'item-main';
     const title = document.createElement('div');
     title.className = 'item-title';
-    title.textContent = item.issuer || '2FA';
+    title.textContent = item.issuer || t('2FA');
     const sub = document.createElement('div');
     sub.className = 'item-sub';
     sub.textContent = item.account || '';
@@ -1072,25 +1096,25 @@ function renderTotpList() {
     actions.className = 'item-actions';
     actions.append(
       ringWrap,
-      makeIconBtn('copy', 'Copy 2FA code', async (_e, btn) => {
+      makeIconBtn('copy', t('Copy 2FA code'), async (_e, btn) => {
         try {
-          const t = await generateTotp(item);
+          const otp = await generateTotp(item);
           flashCopied(btn);
-          copySecret(t.code, '2FA code copied');
+          copySecret(otp.code, t('2FA code copied'));
         } catch {
-          showToast('Could not generate code');
+          showToast(t('Could not generate code'));
         }
       }),
       makeIconBtn(
         'trash',
-        'Delete',
+        t('Delete'),
         async () => {
           const res = await sendMsg({ type: 'DELETE_TOTP', id: item.id });
           if (res.ok) {
             vaultData = res.data;
             refreshCapacity();
             renderTotpList();
-            showToast('2FA entry deleted');
+            showToast(t('2FA entry deleted'));
           }
         },
         'danger-hover'
@@ -1129,19 +1153,19 @@ async function tickAllTotpRows() {
       cFg.classList.toggle('warn', isWarn);
       cFg.classList.toggle('urgent', isUrgent);
     } catch {
-      codeEl.textContent = 'ERR';
+      codeEl.textContent = t('ERR');
     }
   }
 }
 
 function openManualTotpModal() {
   openModal(
-    'New 2FA Account',
+    t('New 2FA Account'),
     (form) => {
       form.append(
-        createFormField('Service / Site', 'issuer', '', 'text', 'e.g. GitHub'),
-        createFormField('Account', 'account', '', 'text', 'user@example.com'),
-        createFormField('2FA Secret Key or otpauth:// URI', 'secret', '', 'text', 'JBSWY3DPEHPK3PXP', true)
+        createFormField(t('Service / Site'), 'issuer', '', 'text', t('e.g. GitHub')),
+        createFormField(t('Account'), 'account', '', 'text', 'user@example.com'),
+        createFormField(t('2FA Secret Key or otpauth:// URI'), 'secret', '', 'text', 'JBSWY3DPEHPK3PXP', true)
       );
     },
     async (form) => {
@@ -1153,22 +1177,22 @@ function openManualTotpModal() {
         if (customAccount) parsed.account = customAccount;
         const res = await sendMsg({ type: 'ADD_TOTP', entry: parsed });
         if (!res || !res.ok) {
-          showToast(res?.error || 'Could not add 2FA');
+          showToast(res?.error || t('Could not add 2FA'));
           return false;
         }
         vaultData = res.data;
         refreshCapacity();
         renderTotpList();
-        showToast('2FA added');
+        showToast(t('2FA added'));
       } catch (err) {
-        showToast(err?.message || 'Invalid 2FA key');
+        showToast(err?.message ? translateError(err.message) : t('Invalid 2FA key'));
         return false;
       }
     }
   );
 }
 
-function renderAll() {
+function renderAll({preserveDrafts = false} = {}) {
   updateStatsStrip();
   updateCookiePermBanner();
   refreshGhostStatus();
@@ -1179,8 +1203,13 @@ function renderAll() {
   renderNotes();
   renderBookmarks();
   renderHistory();
-  renderSettings();
-  refreshGenerator();
+  if (preserveDrafts) {
+    syncWidgets();
+    updateStrengthBar('gen-strength-bar', $('gen-output').textContent, 'gen-strength-label');
+  } else {
+    renderSettings();
+    refreshGenerator();
+  }
 }
 
 // --- Modal helpers ---
@@ -1193,7 +1222,7 @@ function openModal(title, fieldsHtmlBuilder, onSubmit) {
   const submitBtn = document.createElement('button');
   submitBtn.type = 'submit';
   submitBtn.className = 'btn btn-primary btn-lg btn-block';
-  submitBtn.textContent = 'Save';
+  submitBtn.textContent = t('Save');
   form.appendChild(submitBtn);
 
   form.onsubmit = async (e) => {
@@ -1203,7 +1232,7 @@ function openModal(title, fieldsHtmlBuilder, onSubmit) {
     try {
       if ((await onSubmit(form)) !== false && form.contains(submitBtn)) closeModal();
     } catch (err) {
-      showToast(err.message || 'Operation failed');
+      showToast(err.message ? translateError(err.message) : t('Operation failed'));
     } finally {
       submitBtn.disabled = false;
     }
@@ -1244,19 +1273,19 @@ function openPasswordModal(existing = null) {
   const defaultTitle = existing?.title || (activeTab?.host ? activeTab.host.split('.')[0] : '');
   const defaultUrl = existing?.url || activeTab?.url || '';
   openModal(
-    existing ? 'Edit Password' : 'Add Password',
+    existing ? t('Edit Password') : t('Add Password'),
     (form) => {
       form.append(
-        createFormField('Site / Title', 'title', defaultTitle, 'text', 'e.g. GitHub', true),
-        createFormField('Username / Email', 'username', existing?.username, 'text', 'user@example.com'),
-        createFormField('Password', 'password', existing?.password, 'text', 'Strong password', true),
-        createFormField('URL (optional)', 'url', defaultUrl, 'url', 'https://...'),
-        createFormField('Notes', 'notes', existing?.notes, 'textarea', 'Optional notes')
+        createFormField(t('Site / Title'), 'title', defaultTitle, 'text', t('e.g. GitHub'), true),
+        createFormField(t('Username / Email'), 'username', existing?.username, 'text', 'user@example.com'),
+        createFormField(t('Password'), 'password', existing?.password, 'text', t('Strong password'), true),
+        createFormField(t('URL (optional)'), 'url', defaultUrl, 'url', 'https://...'),
+        createFormField(t('Notes'), 'notes', existing?.notes, 'textarea', t('Optional notes'))
       );
       const genBtn = document.createElement('button');
       genBtn.type = 'button';
       genBtn.className = 'btn btn-sm btn-ghost';
-      genBtn.textContent = 'Generate Strong Password';
+      genBtn.textContent = t('Generate Strong Password');
       genBtn.addEventListener('click', () => {
         form.elements.password.value = generatePassword({ length: 22 });
       });
@@ -1274,18 +1303,18 @@ function openPasswordModal(existing = null) {
       };
       if (!(await saveEntry('passwords', existing, entry))) return false;
       renderPasswords();
-      showToast(existing ? 'Password updated' : 'Password added');
+      showToast(existing ? t('Password updated') : t('Password added'));
     }
   );
 }
 
 function openNoteModal(existing = null) {
   openModal(
-    existing ? 'Edit Note' : 'New Secure Note',
+    existing ? t('Edit Note') : t('New Secure Note'),
     (form) => {
       form.append(
-        createFormField('Title', 'title', existing?.title, 'text', 'e.g. Recovery Codes', true),
-        createFormField('Content', 'content', existing?.content, 'textarea', 'Secret text...', true)
+        createFormField(t('Title'), 'title', existing?.title, 'text', t('e.g. Recovery Codes'), true),
+        createFormField(t('Content'), 'content', existing?.content, 'textarea', t('Secret text...'), true)
       );
     },
     async (form) => {
@@ -1297,19 +1326,19 @@ function openNoteModal(existing = null) {
       };
       if (!(await saveEntry('notes', existing, entry))) return false;
       renderNotes();
-      showToast('Note saved');
+      showToast(t('Note saved'));
     }
   );
 }
 
 function openPasskeyModal() {
   openModal(
-    'New Passkey',
+    t('New Passkey'),
     (form) => {
       form.append(
-        createFormField('Label', 'title', '', 'text', 'e.g. GitHub', true),
-        createFormField('Domain (RP ID)', 'rpId', '', 'text', 'e.g. github.com', true),
-        createFormField('Account / Username', 'userName', '', 'text', 'user@example.com', true)
+        createFormField(t('Label'), 'title', '', 'text', t('e.g. GitHub'), true),
+        createFormField(t('Domain (RP ID)'), 'rpId', '', 'text', t('e.g. github.com'), true),
+        createFormField(t('Account / Username'), 'userName', '', 'text', 'user@example.com', true)
       );
     },
     async (form) => {
@@ -1320,17 +1349,17 @@ function openPasskeyModal() {
       });
       if (!(await saveEntry('passkeys', null, pk))) return false;
       renderPasskeys();
-      showToast('Passkey (ES256) generated');
+      showToast(t('Passkey (ES256) generated'));
     }
   );
 }
 
 function openBookmarkModal() {
   openModal(
-    'New Encrypted Bookmark',
+    t('New Encrypted Bookmark'),
     (form) => {
       form.append(
-        createFormField('Title', 'title', '', 'text', 'e.g. Private Dashboard', true),
+        createFormField(t('Title'), 'title', '', 'text', t('e.g. Private Dashboard'), true),
         createFormField('URL', 'url', '', 'url', 'https://...', true)
       );
     },
@@ -1344,7 +1373,7 @@ function openBookmarkModal() {
       };
       if (!(await saveEntry('bookmarks', null, entry))) return false;
       renderBookmarks();
-      showToast('Bookmark added to vault');
+      showToast(t('Bookmark added to vault'));
     }
   );
 }
@@ -1373,7 +1402,7 @@ async function triggerImportVault() {
       });
       window.close();
     } catch (error) {
-      showToast(error.message || 'Could not open restore window');
+      showToast(error.message ? translateError(error.message) : t('Could not open restore window'));
     }
     return;
   }
@@ -1403,12 +1432,12 @@ $('form-setup').addEventListener('submit', async (e) => {
   const d2 = $('setup-decoy-pass2').value;
 
   if (r1 !== r2) {
-    errEl.textContent = 'Master passwords do not match.';
+    errEl.textContent = t('Master passwords do not match.');
     errEl.classList.remove('hidden');
     return;
   }
   if (d1 !== d2) {
-    errEl.textContent = 'Secondary passwords do not match.';
+    errEl.textContent = t('Secondary passwords do not match.');
     errEl.classList.remove('hidden');
     return;
   }
@@ -1433,8 +1462,17 @@ $('form-setup').addEventListener('submit', async (e) => {
   }
 
   e.target.reset();
-  await refreshState(res.warning || 'Encrypted vault created');
+  await refreshState(res.warning || t('Encrypted vault created'));
 });
+
+function showRestoreSummary(res) {
+  if (res.warning) return showToast(res.warning, 8000);
+  const parts = [];
+  if (res.restoredCookies > 0) parts.push(t('Cookies: {count}', { count: res.restoredCookies }));
+  if (res.restoredHistory > 0) parts.push(t('History: {count}', { count: res.restoredHistory }));
+  if (res.reloadedTabs > 0) parts.push(t('Tabs reloaded: {count}', { count: res.reloadedTabs }));
+  if (parts.length) showToast(t('Restored: {details}', { details: parts.join(' • ') }), 3400);
+}
 
 $('form-unlock').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1443,7 +1481,7 @@ $('form-unlock').addEventListener('submit', async (e) => {
 
   const btn = $('btn-unlock-submit');
   btn.disabled = true;
-  btn.textContent = deviceBindInfo.enabled ? 'Waiting for approval...' : 'Unlocking...';
+  btn.textContent = deviceBindInfo.enabled ? t('Waiting for approval...') : t('Unlocking...');
 
   await ensureCookiePermission();
 
@@ -1454,7 +1492,7 @@ $('form-unlock').addEventListener('submit', async (e) => {
     });
 
     if (!res.ok) {
-      errEl.textContent = res.error || 'Incorrect password.';
+      errEl.textContent = res.error || t('Incorrect password.');
       errEl.classList.remove('hidden');
       $('unlock-password').select();
       return;
@@ -1465,17 +1503,10 @@ $('form-unlock').addEventListener('submit', async (e) => {
     if (res.liveStats) liveStats = res.liveStats;
     showView('vault');
     renderAll();
-    const parts = [];
-    if (res.restoredCookies > 0) parts.push(`${res.restoredCookies} cookies`);
-    if (res.restoredHistory > 0) parts.push(`${res.restoredHistory} history`);
-    if (res.reloadedTabs > 0) parts.push(`${res.reloadedTabs} tabs reloaded`);
-    if (res.warning) showToast(res.warning, 8000);
-    else if (parts.length > 0) {
-      showToast(`Restored: ${parts.join(' • ')}`, 3400);
-    }
+    showRestoreSummary(res);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Unlock';
+    btn.textContent = t('Unlock');
   }
 });
 
@@ -1486,14 +1517,14 @@ $('btn-unlock-bio').addEventListener('click', async () => {
   const lbl = $('btn-unlock-bio-label');
   const orig = lbl.textContent;
   btn.disabled = true;
-  lbl.textContent = 'Waiting for Touch ID...';
+  lbl.textContent = t('Waiting for Touch ID...');
 
   await ensureCookiePermission();
 
   try {
     const res = await sendMsg({ type: 'BIO_UNLOCK' });
     if (!res || !res.ok) {
-      errEl.textContent = res?.error || 'Touch ID verification failed.';
+      errEl.textContent = res?.error || t('Touch ID verification failed.');
       errEl.classList.remove('hidden');
       return;
     }
@@ -1502,14 +1533,7 @@ $('btn-unlock-bio').addEventListener('click', async () => {
     if (res.liveStats) liveStats = res.liveStats;
     showView('vault');
     renderAll();
-    const parts = [];
-    if (res.restoredCookies > 0) parts.push(`${res.restoredCookies} cookies`);
-    if (res.restoredHistory > 0) parts.push(`${res.restoredHistory} history`);
-    if (res.reloadedTabs > 0) parts.push(`${res.reloadedTabs} tabs reloaded`);
-    if (res.warning) showToast(res.warning, 8000);
-    else if (parts.length > 0) {
-      showToast(`Restored: ${parts.join(' • ')}`, 3400);
-    }
+    showRestoreSummary(res);
   } finally {
     btn.disabled = false;
     lbl.textContent = orig;
@@ -1522,36 +1546,36 @@ $('toggle-bio-unlock').addEventListener('change', async (e) => {
     const res = await sendMsg({ type: 'BIO_ENROLL' });
     if (!res || !res.ok) {
       e.target.checked = false;
-      showToast(res?.error || 'Could not enable Touch ID');
+      showToast(res?.error || t('Could not enable Touch ID'));
       return;
     }
     bioInfo.enrolled = true;
-    showToast(`${bioInfo.label || 'Touch ID'} enabled`);
+    showToast(t('{method} enabled', { method: bioInfo.label || 'Touch ID' }));
   } else {
     const res = await sendMsg({ type: 'BIO_CLEAR' });
     if (!res.ok) {
       e.target.checked = true;
-      showToast(res.error || 'Could not disable Touch ID');
+      showToast(res.error || t('Could not disable Touch ID'));
       return;
     }
     bioInfo.enrolled = false;
-    showToast(`${bioInfo.label || 'Touch ID'} disabled`);
+    showToast(t('{method} disabled', { method: bioInfo.label || 'Touch ID' }));
   }
 });
 
 function openDeviceBindModal(enable) {
-  $('modal-title').textContent = enable ? 'Bind to this Mac' : 'Disable device binding';
+  $('modal-title').textContent = enable ? t('Bind to this Mac') : t('Disable device binding');
   const form = $('modal-form');
   form.textContent = '';
 
   const note = document.createElement('div');
   note.className = 'warn-box';
   note.textContent = enable
-    ? 'There is no recovery key. If this Mac is wiped or lost, the vault file can never be opened. Every unlock will require Touch ID or your Mac password.'
-    : 'The vault file will become portable again and can be opened with your password on other computers.';
+    ? t('There is no recovery key. If this Mac is wiped or lost, the vault file can never be opened. Every unlock will require Touch ID or your Mac password.')
+    : t('The vault file will become portable again and can be opened with your password on other computers.');
 
-  const fReal = createFormField('Master password', 'realPass', '', 'password', '••••••••', true);
-  const fDecoy = createFormField('Secondary password', 'decoyPass', '', 'password', '••••••••', true);
+  const fReal = createFormField(t('Master password'), 'realPass', '', 'password', '••••••••', true);
+  const fDecoy = createFormField(t('Secondary password'), 'decoyPass', '', 'password', '••••••••', true);
 
   const errBox = document.createElement('div');
   errBox.className = 'error-box hidden';
@@ -1559,7 +1583,7 @@ function openDeviceBindModal(enable) {
   const submitBtn = document.createElement('button');
   submitBtn.type = 'submit';
   submitBtn.className = 'btn btn-primary btn-lg btn-block';
-  submitBtn.textContent = enable ? 'Approve & bind' : 'Disable binding';
+  submitBtn.textContent = enable ? t('Approve & bind') : t('Disable binding');
 
   form.append(note, fReal, fDecoy, errBox, submitBtn);
 
@@ -1570,7 +1594,7 @@ function openDeviceBindModal(enable) {
     const decoyPassword = form.elements.decoyPass.value;
 
     submitBtn.disabled = true;
-    submitBtn.textContent = enable ? 'Verifying...' : 'Updating...';
+    submitBtn.textContent = enable ? t('Verifying...') : t('Updating...');
     try {
       const res = await sendMsg({
         type: enable ? 'ENABLE_DEVICE_BIND' : 'DISABLE_DEVICE_BIND',
@@ -1578,7 +1602,7 @@ function openDeviceBindModal(enable) {
         decoyPassword,
       });
       if (!res || !res.ok) {
-        errBox.textContent = res?.error || 'Operation failed.';
+        errBox.textContent = res?.error || t('Operation failed.');
         errBox.classList.remove('hidden');
         return;
       }
@@ -1586,13 +1610,13 @@ function openDeviceBindModal(enable) {
       $('toggle-device-bind').checked = Boolean(deviceBindInfo.enabled);
       setPillText(
         'lock-storage-pill',
-        deviceBindInfo.enabled ? 'Bound to this Mac · encrypted' : 'Local disk · encrypted'
+        deviceBindInfo.enabled ? t('Bound to this Mac · encrypted') : t('Local disk · encrypted')
       );
       closeModal();
-      showToast(enable ? 'Vault bound to this Mac' : 'Device binding disabled', 3400);
+      showToast(enable ? t('Vault bound to this Mac') : t('Device binding disabled'), 3400);
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = enable ? 'Approve & bind' : 'Disable binding';
+      submitBtn.textContent = enable ? t('Approve & bind') : t('Disable binding');
     }
   };
 
@@ -1615,14 +1639,14 @@ $('btn-toggle-unlock-vis').addEventListener('click', () => {
 $('btn-lock-now').addEventListener('click', async () => {
   const res = await sendMsg({ type: 'LOCK' });
   await refreshState();
-  if (!res.ok) showToast(res.error || 'Lock failed', 8000);
+  if (!res.ok) showToast(res.error || t('Lock failed'), 8000);
   else if (res.warning) showToast(res.warning, 8000);
 });
 
 $('btn-wipe-traces').addEventListener('click', async () => {
-  if (!confirm('Wipe browser history, cookies, cache, and downloads right now?')) return;
+  if (!confirm(t('Wipe browser history, cookies, cache, and downloads right now?'))) return;
   const res = await sendMsg({ type: 'WIPE_BROWSER_NOW' });
-  showToast(res.wiped ? 'Browser traces wiped' : 'Wipe failed');
+  showToast(res.wiped ? t('Browser traces wiped') : t('Wipe failed'));
 });
 
 $('search-input').addEventListener('input', (e) => {
@@ -1670,13 +1694,13 @@ $('btn-open-qr-scanner').addEventListener('click', async () => {
     try {
       await api.scripting.executeScript({
         target: { tabId: activeTab.id },
-        files: ['/src/screen-qr-overlay.js'],
+        files: ['/src/overlay-messages.js', '/src/screen-qr-overlay.js'],
       });
       window.close();
       return;
     } catch (err) {
       // Fall through to standalone scanner only if this page truly blocks scripting (e.g. addons.mozilla.org)
-      showToast(err?.message || 'Cannot access this page, opening scanner window...');
+      showToast(err?.message ? translateError(err.message) : t('Cannot access this page, opening scanner window...'));
     }
   }
 
@@ -1700,6 +1724,7 @@ $('btn-add-passkey').addEventListener('click', () => openPasskeyModal());
 document.querySelectorAll('.tab').forEach((tabBtn) => {
   tabBtn.addEventListener('click', () => {
     closeFloating();
+    if (currentTab !== tabBtn.dataset.tab) document.querySelector('.tab-content').scrollTop = 0;
     currentTab = tabBtn.dataset.tab;
     if (currentTab === 'settings' && vaultData) refreshCapacity(true);
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
@@ -1722,8 +1747,8 @@ $('btn-grant-cookie-perm').addEventListener('click', async () => {
       vaultData = res.data;
       updateStatsStrip();
       renderCookies();
-      showToast(res.warning || `Synced ${res.captured} cookies`, 6000);
-    } else showToast(res.error || 'Could not read cookies');
+      showToast(res.warning || t('Cookies synced: {count}', { count: res.captured }), 6000);
+    } else showToast(res.error || t('Could not read cookies'));
   }
 });
 
@@ -1732,27 +1757,27 @@ $('toggle-cookie-vault').addEventListener('change', async (e) => {
     const ok = await ensureCookiePermission();
     if (!ok) {
       e.target.checked = false;
-      showToast('Cookie access permission not granted');
+      showToast(t('Cookie access permission not granted'));
       return;
     }
   }
   if (!(await saveToggle('cookieVaultEnabled', e.target.checked))) return;
   showToast(
     e.target.checked
-      ? 'Automatic session sync enabled'
-      : 'Automatic session sync disabled'
+      ? t('Automatic session sync enabled')
+      : t('Automatic session sync disabled')
   );
 });
 
 $('toggle-auto-reload').addEventListener('change', async (e) => {
   if (!(await saveToggle('autoReloadTabsOnUnlock', e.target.checked))) return;
-  showToast(e.target.checked ? 'Tabs will reload on unlock' : 'Auto tab reload disabled');
+  showToast(e.target.checked ? t('Tabs will reload on unlock') : t('Auto tab reload disabled'));
 });
 
 $('btn-sync-cookies').addEventListener('click', async () => {
   const ok = await ensureCookiePermission();
   if (!ok) {
-    showToast('Cookie access permission not granted');
+    showToast(t('Cookie access permission not granted'));
     return;
   }
   const res = await sendMsg({ type: 'ABSORB_COOKIES', wipeAfter: false });
@@ -1761,16 +1786,16 @@ $('btn-sync-cookies').addEventListener('click', async () => {
     if (res.liveStats) liveStats = res.liveStats;
     updateStatsStrip();
     renderCookies();
-    showToast(res.warning || `Synced ${res.captured} cookies (vault total: ${res.totalInVault})`, 6000);
+    showToast(res.warning || t('Cookies synced: {count} (vault total: {total})', { count: res.captured, total: res.totalInVault }), 6000);
   } else {
-    showToast(res.error || 'Could not read cookies');
+    showToast(res.error || t('Could not read cookies'));
   }
 });
 
 $('btn-absorb-cookies').addEventListener('click', async () => {
   const ok = await ensureCookiePermission();
   if (!ok) {
-    showToast('Cookie access permission not granted');
+    showToast(t('Cookie access permission not granted'));
     return;
   }
   const res = await sendMsg({ type: 'ABSORB_COOKIES', wipeAfter: true });
@@ -1779,26 +1804,26 @@ $('btn-absorb-cookies').addEventListener('click', async () => {
     if (res.liveStats) liveStats = res.liveStats;
     updateStatsStrip();
     renderCookies();
-    showToast(res.warning || `Vaulted ${res.captured} cookies`, 6000);
+    showToast(res.warning || t('Cookies saved to vault: {count}', { count: res.captured }), 6000);
   } else {
-    showToast(res.error || 'Could not read cookies');
+    showToast(res.error || t('Could not read cookies'));
   }
 });
 
 $('btn-restore-cookies').addEventListener('click', async () => {
   const ok = await ensureCookiePermission();
   if (!ok) {
-    showToast('Cookie access permission not granted');
+    showToast(t('Cookie access permission not granted'));
     return;
   }
   const res = await sendMsg({ type: 'RESTORE_COOKIES', reloadTabs: true });
   if (res.ok) {
     if (res.liveStats) liveStats = res.liveStats;
     renderCookies();
-    const extra = res.reloadedTabs > 0 ? ` • ${res.reloadedTabs} tabs reloaded` : '';
-    showToast(`Verified ${res.restored}/${res.requested} cookies${extra}`, 3200);
+    const extra = res.reloadedTabs > 0 ? ' • ' + t('Tabs reloaded: {count}', { count: res.reloadedTabs }) : '';
+    showToast(t('Cookies verified: {count}/{total}', { count: res.restored, total: res.requested }) + extra, 3200);
   } else {
-    showToast(res.error || 'Restore failed');
+    showToast(res.error || t('Restore failed'));
   }
 });
 
@@ -1806,14 +1831,14 @@ $('toggle-history-vault').addEventListener('change', async (e) => {
   if (!(await saveToggle('historyVaultEnabled', e.target.checked))) return;
   showToast(
     e.target.checked
-      ? 'Automatic history sync enabled'
-      : 'Automatic history sync disabled'
+      ? t('Automatic history sync enabled')
+      : t('Automatic history sync disabled')
   );
 });
 
 $('toggle-history-shield').addEventListener('change', async (e) => {
   if (!(await saveToggle('historyShieldEnabled', e.target.checked))) return;
-  showToast(e.target.checked ? 'Live history shield enabled' : 'Live history shield disabled');
+  showToast(e.target.checked ? t('Live history shield enabled') : t('Live history shield disabled'));
 });
 
 $('btn-sync-history').addEventListener('click', async () => {
@@ -1823,9 +1848,9 @@ $('btn-sync-history').addEventListener('click', async () => {
     if (res.liveStats) liveStats = res.liveStats;
     updateStatsStrip();
     renderHistory();
-    showToast(res.warning || `History synced (+${res.added} new • vault: ${vaultData.history.length})`, 6000);
+    showToast(res.warning || t('History synced (+{count} new • vault: {total})', { count: res.added, total: vaultData.history.length }), 6000);
   } else {
-    showToast(res.error || 'Sync failed');
+    showToast(res.error || t('Sync failed'));
   }
 });
 
@@ -1834,9 +1859,9 @@ $('btn-restore-history').addEventListener('click', async () => {
   if (res.ok) {
     if (res.liveStats) liveStats = res.liveStats;
     renderHistory();
-    showToast(`Restored ${res.restored}/${res.requested} entries (browser: ${res.browserTotal})`, 3200);
+    showToast(t('Entries restored: {count}/{total} (browser: {browser})', { count: res.restored, total: res.requested, browser: res.browserTotal }), 3200);
   } else {
-    showToast(res.error || 'Restore failed');
+    showToast(res.error || t('Restore failed'));
   }
 });
 
@@ -1847,31 +1872,31 @@ $('btn-absorb-history').addEventListener('click', async () => {
     if (res.liveStats) liveStats = res.liveStats;
     updateStatsStrip();
     renderHistory();
-    showToast(res.warning || 'History vaulted', 6000);
+    showToast(res.warning || t('History vaulted'), 6000);
   } else {
-    showToast(res.error || 'Operation failed');
+    showToast(res.error || t('Operation failed'));
   }
 });
 
 $('btn-clear-vault-history').addEventListener('click', async () => {
-  if (!confirm('Delete all encrypted history entries from your vault?')) return;
+  if (!confirm(t('Delete all encrypted history entries from your vault?'))) return;
   if (!(await persistVault('history', []))) return;
   renderHistory();
-  showToast('Vaulted history cleared');
+  showToast(t('Vaulted history cleared'));
 });
 
 $('btn-absorb-bookmarks').addEventListener('click', async () => {
   const wipe = confirm(
-    'Browser bookmarks will be copied into your encrypted vault. Remove them from the browser afterward?\n(OK = Vault & remove from browser, Cancel = Copy to vault only)'
+    t('Browser bookmarks will be copied into your encrypted vault. Remove them from the browser afterward?\n(OK = Vault & remove from browser, Cancel = Copy to vault only)')
   );
   const res = await sendMsg({ type: 'ABSORB_BOOKMARKS', wipeAfter: wipe });
   if (res.ok) {
     vaultData = res.data;
     updateStatsStrip();
     renderBookmarks();
-    showToast(res.warning || `Added ${res.added} bookmark(s) to vault`, 6000);
+    showToast(res.warning || t('Bookmarks added to vault: {count}', { count: res.added }), 6000);
   } else {
-    showToast(res.error || 'Operation failed');
+    showToast(res.error || t('Operation failed'));
   }
 });
 
@@ -1880,13 +1905,13 @@ $('btn-absorb-bookmarks').addEventListener('click', async () => {
 });
 $('btn-gen-refresh').addEventListener('click', refreshGenerator);
 $('btn-gen-copy').addEventListener('click', () => {
-  copySecret($('gen-output').textContent, 'Generated password copied');
+  copySecret($('gen-output').textContent, t('Generated password copied'));
 });
 
 function openChangePasswordModal() {
   let target = 'primary';
 
-  $('modal-title').textContent = 'Change Password';
+  $('modal-title').textContent = t('Change Password');
   const form = $('modal-form');
   form.textContent = '';
 
@@ -1896,23 +1921,27 @@ function openChangePasswordModal() {
   const btnPrimary = document.createElement('button');
   btnPrimary.type = 'button';
   btnPrimary.className = 'sub-seg-btn active';
-  btnPrimary.textContent = 'Master';
+  btnPrimary.textContent = t('Master');
   const btnSecondary = document.createElement('button');
   btnSecondary.type = 'button';
   btnSecondary.className = 'sub-seg-btn';
-  btnSecondary.textContent = 'Secondary';
+  btnSecondary.textContent = t('Secondary');
   const segThumb = document.createElement('span');
   segThumb.className = 'seg-thumb';
   seg.append(btnPrimary, btnSecondary, segThumb);
 
-  const fCur = createFormField('Current master password', 'curPass', '', 'password', '••••••••', true);
-  const fNew = createFormField('New master password', 'newPass', '', 'password', '••••••••', true);
+  const fCur = createFormField(t('Current master password'), 'curPass', '', 'password', '••••••••', true);
+  const fSecondary = createFormField(t('Secondary password'), 'secondaryPass', '', 'password', '••••••••', true);
+  const secondary = fSecondary.querySelector('input');
+  fSecondary.hidden = secondary.disabled = true;
+  fSecondary.classList.add('hidden');
+  const fNew = createFormField(t('New master password'), 'newPass', '', 'password', '••••••••', true);
   const sBar = document.createElement('div');
   sBar.className = 'strength-bar';
   sBar.id = 'cp-strength-bar';
   for (let i = 0; i < 4; i++) sBar.appendChild(document.createElement('span'));
   fNew.appendChild(sBar);
-  const fNew2 = createFormField('Confirm new password', 'newPass2', '', 'password', '••••••••', true);
+  const fNew2 = createFormField(t('Confirm new password'), 'newPass2', '', 'password', '••••••••', true);
 
   const errBox = document.createElement('div');
   errBox.className = 'error-box hidden';
@@ -1920,7 +1949,7 @@ function openChangePasswordModal() {
   const submitBtn = document.createElement('button');
   submitBtn.type = 'submit';
   submitBtn.className = 'btn btn-primary btn-lg btn-block';
-  submitBtn.textContent = 'Update password';
+  submitBtn.textContent = t('Update password');
 
   fNew.querySelector('input').addEventListener('input', (e) => {
     updateStrengthBar('cp-strength-bar', e.target.value);
@@ -1928,16 +1957,19 @@ function openChangePasswordModal() {
 
   const switchTarget = (next) => {
     target = next;
+    fSecondary.hidden = secondary.disabled = next !== 'secondary';
+    fSecondary.classList.toggle('hidden', secondary.disabled);
+    secondary.value = '';
     btnPrimary.classList.toggle('active', next === 'primary');
     btnSecondary.classList.toggle('active', next === 'secondary');
     fNew.querySelector('label').textContent =
-      next === 'primary' ? 'New master password' : 'New secondary password';
+      next === 'primary' ? t('New master password') : t('New secondary password');
     errBox.classList.add('hidden');
   };
   btnPrimary.addEventListener('click', () => switchTarget('primary'));
   btnSecondary.addEventListener('click', () => switchTarget('secondary'));
 
-  form.append(seg, fCur, fNew, fNew2, errBox, submitBtn);
+  form.append(seg, fCur, fSecondary, fNew, fNew2, errBox, submitBtn);
 
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -1947,22 +1979,23 @@ function openChangePasswordModal() {
     const newPass2 = form.elements.newPass2.value;
 
     if (newPass !== newPass2) {
-      errBox.textContent = 'New passwords do not match.';
+      errBox.textContent = t('New passwords do not match.');
       errBox.classList.remove('hidden');
       return;
     }
 
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Encrypting...';
+    submitBtn.textContent = t('Encrypting...');
     try {
       const res = await sendMsg({
         type: 'CHANGE_PASSWORD',
         target,
         currentPassword: curPass,
+        secondaryPassword: secondary.value,
         newPassword: newPass,
       });
       if (!res || !res.ok) {
-        errBox.textContent = res?.error || 'Could not update password.';
+        errBox.textContent = res?.error || t('Could not update password.');
         errBox.classList.remove('hidden');
         return;
       }
@@ -1974,15 +2007,15 @@ function openChangePasswordModal() {
       closeModal();
       showToast(
         res.bioCleared
-          ? 'Password updated (Touch ID reset; re-enable in Settings)'
+          ? t('Password updated (Touch ID reset; re-enable in Settings)')
           : target === 'primary'
-          ? 'Master password updated'
-          : 'Secondary password updated',
+          ? t('Master password updated')
+          : t('Secondary password updated'),
         3600
       );
     } finally {
       submitBtn.disabled = false;
-      submitBtn.textContent = 'Update password';
+      submitBtn.textContent = t('Update password');
     }
   };
 
@@ -2006,16 +2039,22 @@ $('btn-save-settings').addEventListener('click', async () => {
     panicWipeBrowserData: $('set-panic-wipe-browser').checked,
   };
   if (!(await persistVault('settings', settings))) return;
-  showToast('Settings saved');
+  showToast(t('Settings saved'));
 });
 
 $('btn-export-vault').addEventListener('click', async () => {
-  const res = await sendMsg({ type: 'EXPORT_VAULT' });
-  if (!res.ok) {
-    showToast(res.error || 'Export failed');
+  let bytes;
+  try {
+    if (storageInfo?.size > 32 * MIB) bytes = await downloadVault(api);
+    else {
+      const res = await sendMsg({type:'EXPORT_VAULT'});
+      if (!res.ok) throw new Error(res.error);
+      bytes = base64ToBytes(res.b64);
+    }
+  } catch (error) {
+    showToast(translateError(error.message) || t('Export failed'));
     return;
   }
-  const bytes = base64ToBytes(res.b64);
   const blob = new Blob([bytes], { type: 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -2023,7 +2062,7 @@ $('btn-export-vault').addEventListener('click', async () => {
   a.download = `falsefloor-backup-${new Date().toISOString().slice(0, 10)}.vault`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast('.vault backup downloaded');
+  showToast(t('.vault backup downloaded'));
 });
 
 $('btn-import-vault').addEventListener('click', triggerImportVault);
@@ -2070,33 +2109,37 @@ async function refreshCapacity(refreshPolicy = false) {
   const summary = $('capacity-summary');
   if (!res.ok) {
     clearStoragePanel();
-    summary.textContent = 'Usage unavailable';
+    summary.textContent = t('Usage unavailable');
     $('capacity-detail').textContent = res.error || summary.textContent;
     return;
   }
 
   const { used, limit, groups, size, managedBackups, canGrow } = res;
   const percent = Math.floor(100 * used / limit);
-  const warning = percent >= 95 ? 'Critical' : percent >= 80 ? 'Low space' : 'Vault';
+  const warning = percent >= 95 ? t('Critical') : percent >= 80 ? t('Low space') : t('Vault');
   summary.dataset.level = percent >= 95 ? 'critical' : percent >= 80 ? 'high' : 'normal';
-  const usage = `${used.toLocaleString()} / ${limit.toLocaleString()} bytes`;
-  summary.textContent = `${warning} · ${percent}% used · ${usage}`;
+  const formatBytes = new Intl.NumberFormat(locale());
+  const usage = t('{used} / {limit} bytes', { used: formatBytes.format(used), limit: formatBytes.format(limit) });
+  const utilization = t('{percent}% used', { percent });
+  summary.textContent = `${warning} · ${utilization} · ${usage}`;
   const meter = $('capacity-meter');
   meter.max = limit;
   meter.value = Math.min(used, limit);
   meter.dataset.level = summary.dataset.level;
   meter.classList.remove('hidden');
-  const remaining = `${Math.abs(limit - used).toLocaleString()} bytes ${used > limit ? 'over capacity' : 'free'}`;
-  $('capacity-detail').textContent = `${percent}% used · ${remaining}`;
-  const labels = { cookies: 'Cookies', history: 'History', passwords: 'Passwords', other: 'Other' };
-  $('capacity-groups').textContent = 'Estimated bytes: ' + groups.map(({ field, bytes }) =>
-    `${labels[field]} ${bytes.toLocaleString()}`).join(' · ');
+  const bytesLeft = formatBytes.format(Math.abs(limit - used));
+  const remaining = used > limit ? t('{count} bytes over capacity', { count: bytesLeft }) : t('{count} bytes free', { count: bytesLeft });
+  $('capacity-detail').textContent = `${utilization} · ${remaining}`;
+  const labels = { cookies: t('Cookies'), history: t('History'), passwords: t('Passwords'), other: t('Other') };
+  const details = groups.map(({ field, bytes }) => `${labels[field]} ${formatBytes.format(bytes)}`).join(' · ');
+  $('capacity-groups').textContent = t('Estimated bytes: {details}', { details });
   const grow = $('btn-grow-vault');
   grow.classList.toggle('hidden', !canGrow);
-  grow.onclick = canGrow ? () => openGrowth(size) : null;
+  if (storageInfo) storageInfo.size = size;
+  grow.onclick = canGrow ? () => openGrowth(size, res.maxContainerSize) : null;
   $('managed-backups').classList.toggle('hidden', !managedBackups);
   if (!managedBackups) {
-    backupWarning('Managed backups are unavailable. Use Export .vault for a personal copy.');
+    backupWarning(t('Managed backups are unavailable. Use Export .vault for a personal copy.'));
   } else if (currentTab === 'settings' && (refreshPolicy || $('purge-backups').disabled)) {
     loadBackupPolicy();
   }
@@ -2108,7 +2151,7 @@ async function loadBackupPolicy() {
   toggle.disabled = true;
   const res = await sendMsg({ type: 'GET_BACKUPS' });
   if (request !== backupRequest || !vaultData) return;
-  backupWarning(res.ok ? res.warning : res.error || 'Could not load backups.');
+  backupWarning(res.ok ? res.warning : res.error || t('Could not load backups'));
   if (res.ok) {
     toggle.checked = res.purgeOnPanic;
     toggle.disabled = false;
@@ -2118,23 +2161,23 @@ async function loadBackupPolicy() {
 $('purge-backups').addEventListener('change', ({target}) => {
   const requested = target.checked;
   target.checked = !requested;
-  const option = new Option(requested ? 'Delete managed backups' : 'Keep managed backups', String(requested));
-  storageDialog('Change panic policy',
-    requested ? 'A panic wipe will also remove managed copies. Exported files are not affected.'
-      : 'Keeping backups lets someone with an old password and any required device key recover wiped data.',
-    'On panic', 'policy', [option],
-    {realPassword:'Primary password', decoyPassword:'Secondary password'}, async form => {
+  const option = new Option(requested ? t('Delete managed backups') : t('Keep managed backups'), String(requested));
+  storageDialog(t('Change panic policy'),
+    requested ? t('A panic wipe will also remove managed copies. Exported files are not affected.')
+      : t('Keeping backups lets someone with an old password and any required device key recover wiped data.'),
+    t('On panic'), 'policy', [option],
+    { realPassword: t('Primary password'), decoyPassword: t('Secondary password') }, async form => {
       const {realPassword, decoyPassword} = form.elements;
       const pending = sendMsg({type:'SET_BACKUP_POLICY', purgeOnPanic:requested,
         realPassword:realPassword.value, decoyPassword:decoyPassword.value});
       realPassword.value = decoyPassword.value = '';
       const result = await pending;
       if (!result.ok) {
-        showToast(result.error || 'Could not save backup policy', 6000);
+        showToast(result.error || t('Could not save backup policy'), 6000);
         return false;
       }
       target.checked = requested;
-      showToast('Backup policy saved');
+      showToast(t('Backup policy saved'));
     });
 });
 
@@ -2143,7 +2186,7 @@ $('btn-create-backup').addEventListener('click', async ({ target }) => {
   const res = await sendMsg({ type: 'CREATE_BACKUP' });
   target.disabled = false;
   if (!vaultData) return;
-  showToast(res.warning || (res.ok ? 'Encrypted backup created' : res.error || 'Backup failed'), 5000);
+  showToast(res.warning || (res.ok ? t('Encrypted backup created') : res.error || t('Backup failed')), 5000);
   loadBackupPolicy();
 });
 
@@ -2176,28 +2219,30 @@ async function openBackups({ currentTarget }) {
   currentTarget.disabled = false;
   if (currentTarget.closest('.hidden') || !$('modal-overlay').classList.contains('hidden')) return;
   currentTarget.focus();
-  if (!res.ok) return showToast(res.error || 'Could not load backups', 6000);
-  if (!res.items.length) return showToast(res.warning || 'No managed backups yet', 6000);
+  if (!res.ok) return showToast(res.error || t('Could not load backups'), 6000);
+  if (!res.items.length) return showToast(res.warning || t('No managed backups yet'), 6000);
+  const kinds = { daily: t('daily'), manual: t('manual'), safety: t('safety') };
+  const dates = new Intl.DateTimeFormat(locale(), { dateStyle: 'short', timeStyle: 'medium' });
   const choices = res.items.map(item => {
-    const text = `${new Date(item.createdAt).toLocaleString()} · ${item.kind} · ${item.size / MIB} MiB`;
-    const option = new Option(item.valid ? text : `Unavailable · ${text}`, item.id);
+    const text = `${dates.format(item.createdAt)} · ${kinds[item.kind]} · ${item.size / MIB} MiB`;
+    const option = new Option(item.valid ? text : `${t('Unavailable')} · ${text}`, item.id);
     option.disabled = !item.valid;
     return option;
   });
   const first = choices.find(option => !option.disabled);
-  if (!first) return showToast(res.warning || 'No usable backups. Check file integrity and device binding.', 6000);
+  if (!first) return showToast(res.warning || t('No usable backups. Check file integrity and device binding.'), 6000);
   first.selected = true;
-  storageDialog('Restore backup',
-    [res.warning, 'Use the original backup password. Device-bound copies also need the matching key on this device. A safety copy is saved before replacement.'].filter(Boolean).join(' '),
-    'Encrypted backup', 'backup', choices, { password: 'Backup password' }, async form => {
+  storageDialog(t('Restore backup'),
+    [res.warning, t('Use the original backup password. Device-bound copies also need the matching key on this device. A safety copy is saved before replacement.')].filter(Boolean).join(' '),
+    t('Encrypted backup'), 'backup', choices, { password: t('Backup password') }, async form => {
       const { password, backup } = form.elements;
       const storage = await currentStorage();
       if (!storage || !password.isConnected) return false;
       if (storage.mode !== mode || !storage.revision || !storage.managedBackups) {
-        showToast('Storage changed. Reopen backups.', 6000);
+        showToast(t('Storage changed. Reopen backups.'), 6000);
         return false;
       }
-      if (!confirm(`Replace the entire vault with ${backup.selectedOptions[0].text}? This locks the vault and replaces all current data.`)) {
+      if (!confirm(t('Replace the entire vault with {backup}? This locks the vault and replaces all current data.', { backup: backup.selectedOptions[0].text }))) {
         password.value = '';
         return false;
       }
@@ -2208,25 +2253,26 @@ async function openBackups({ currentTarget }) {
       password.value = '';
       const result = await pending;
       if (!result.ok) {
-        showToast(result.error || 'Restore failed', 6000);
+        showToast(result.error || t('Restore failed'), 6000);
         return false;
       }
       showView('lock');
-      await refreshState(result.warning || 'Backup restored. Unlock with the backup password.');
+      await refreshState(result.warning || t('Backup restored. Unlock with the backup password.'));
     });
 }
 
 $('btn-lock-backups').addEventListener('click', openBackups);
 $('btn-backups').addEventListener('click', openBackups);
 
-function openGrowth(size) {
-  const choices = [4, 8].filter(n => n * MIB > size).map(n => new Option(`${n} MiB`, String(n * MIB)));
-  storageDialog('Expand vault',
-    'Choose a larger encrypted file. The size is visible on disk. Older versions cannot open it. A safety copy is saved first.',
-    'New encrypted file size', 'newSize', choices,
-    { realPassword: 'Primary password', decoyPassword: 'Secondary password' }, async form => {
+function openGrowth(size, maxSize) {
+  const choices = [4, 8, 16, 32, 64].filter(n => n * MIB > size && n * MIB <= maxSize)
+    .map(n => new Option(`${n} MiB`, String(n * MIB)));
+  storageDialog(t('Expand vault'),
+    t('Choose a larger encrypted file. The size is visible on disk. Older versions cannot open it. A safety copy is saved first.'),
+    t('New encrypted file size'), 'newSize', choices,
+    { realPassword: t('Primary password'), decoyPassword: t('Secondary password') }, async form => {
       const { newSize, realPassword, decoyPassword } = form.elements;
-      if (!confirm(`Expand the encrypted file to ${newSize.selectedOptions[0].text}? You cannot shrink it in place.`)) {
+      if (!confirm(t('Expand the encrypted file to {size}? You cannot shrink it in place.', { size: newSize.selectedOptions[0].text }))) {
         realPassword.value = decoyPassword.value = '';
         return false;
       }
@@ -2237,22 +2283,23 @@ function openGrowth(size) {
       realPassword.value = decoyPassword.value = '';
       const result = await pending;
       if (!result.ok) {
-        showToast(result.error || 'Expansion failed', 6000);
+        showToast(result.error || t('Expansion failed'), 6000);
         return false;
       }
+      if (storageInfo) storageInfo.size = Number(newSize.value);
       if (vaultData) refreshCapacity(true);
-      showToast(result.warning || 'Vault expanded', 5000);
+      showToast(result.warning || t('Vault expanded'), 5000);
     });
 }
 
 function confirmLocalVault() {
-  return confirm('Native storage is unavailable. Create a separate vault in this browser profile? If you already have a vault on disk, cancel and reconnect native storage first.');
+  return confirm(t('Native storage is unavailable. Create a separate vault in this browser profile? If you already have a vault on disk, cancel and reconnect native storage first.'));
 }
 
 async function currentStorage() {
   const status = await sendMsg({ type: 'GET_STATUS' });
   if (!status.ok || !status.storage) {
-    $('status-error').textContent = status.error || 'Could not read vault status';
+    $('status-error').textContent = status.error || t('Could not read vault status');
     showView('error');
     return null;
   }
@@ -2264,33 +2311,31 @@ $('file-import-input').addEventListener('change', async (e) => {
   e.target.value = '';
   if (!file) return;
   if (!validContainerSize(file.size)) {
-    showToast('Expected a 2, 4 or 8 MiB vault backup');
+    showToast(translateError('Invalid .vault file size.'));
     return;
   }
-  openModal('Load encrypted backup', (form) => {
-    form.append(createFormField('Backup password', 'password', '', 'password', '', true));
+  openModal(t('Load encrypted backup'), (form) => {
+    form.append(createFormField(t('Backup password'), 'password', '', 'password', '', true));
   }, async (form) => {
     const input = form.elements.password;
-    const b64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
     const storage = await currentStorage();
     if (!storage || !input.isConnected) return false;
     const password = input.value;
     const existing = storage.revision !== null;
     if (existing) {
-      if (!confirm('Replace your current encrypted vault with this backup? This permanently overwrites the current vault.')) return false;
+      if (!confirm(t('Replace your current encrypted vault with this backup? This permanently overwrites the current vault.'))) return false;
     } else if (storage.mode === 'local' && !confirmLocalVault()) return false;
     input.value = '';
-    const res = await sendMsg({
-      type: 'IMPORT_VAULT', b64, password, confirm: existing,
-      mode: storage.mode, expectedRevision: storage.revision,
-    });
+    const meta = {password, confirm:existing, mode:storage.mode, expectedRevision:storage.revision};
+    const res = file.size > 32 * MIB ? await uploadVault(api, file, meta) :
+      await sendMsg({type:'IMPORT_VAULT', ...meta, b64:bytesToBase64(new Uint8Array(await file.arrayBuffer()))});
     if (!res.ok) {
-      showToast(res.error || 'Import failed', 6000);
+      showToast(res.error || t('Import failed'), 6000);
       return false;
     }
-    await refreshState(res.warning || '.vault loaded — unlock with your password');
+    await refreshState(res.warning || t('.vault loaded — unlock with your password'));
   });
-  $('modal-form').querySelector('button[type="submit"]').textContent = 'Load backup';
+  $('modal-form').querySelector('button[type="submit"]').textContent = t('Load backup');
   $('modal-form').elements.password.focus();
 });
 
@@ -2301,13 +2346,13 @@ async function resetVault() {
     await refreshState();
     return;
   }
-  if (!confirm('Permanently delete the current encrypted vault and its managed backups, then return to setup? Exported files are not deleted.')) return;
+  if (!confirm(t('Permanently delete the current encrypted vault and its managed backups, then return to setup? Exported files are not deleted.'))) return;
   const res = await sendMsg({ type: 'RESET_ALL', mode: storage.mode, expectedRevision: storage.revision });
   if (!res.ok) {
-    showToast(res.error || 'Reset failed', 6000);
+    showToast(res.error || t('Reset failed'), 6000);
     return;
   }
-  await refreshState(res.warning || 'Vault reset');
+  await refreshState(res.warning || t('Vault reset'));
 }
 
 $('btn-reset-all').addEventListener('click', resetVault);
@@ -2337,19 +2382,19 @@ async function refreshGhostStatus() {
     const count = Number(res.activeGhostCount) || 0;
     btn.classList.toggle('active', isGhost);
     btn.title = isGhost
-      ? 'Close this private Ghost Tab'
-      : 'Open a private copy; keep the original tab';
-    banner.title = 'Private storage is shared until the last private window closes.';
+      ? t('Close this private Ghost Tab')
+      : t('Open a private copy; keep the original tab');
+    banner.title = t('Private storage is shared until the last private window closes.');
     if (isGhost) {
       banner.classList.remove('hidden');
-      text.textContent = `Private Ghost Tab (${count} open)`;
-      burnBtn.textContent = 'Close';
+      text.textContent = t('Private Ghost Tab ({count} open)', { count });
+      burnBtn.textContent = t('Close');
       burnBtn.dataset.mode = 'active';
     } else if (count > 0) {
       banner.classList.remove('hidden');
       text.textContent =
-        count === 1 ? '1 Ghost Tab open in background' : `${count} Ghost Tabs open in background`;
-      burnBtn.textContent = 'Close All';
+        count === 1 ? t('1 Ghost Tab open in background') : t('{count} Ghost Tabs open in background', { count });
+      burnBtn.textContent = t('Close All');
       burnBtn.dataset.mode = 'all';
     } else {
       banner.classList.add('hidden');
@@ -2363,18 +2408,18 @@ $('btn-ghost-toggle').addEventListener('click', async () => {
   const closing = $('btn-ghost-toggle').classList.contains('active');
   const res = await sendMsg({ type: 'TOGGLE_GHOST_TAB', closeTab: true });
   if (!res || !res.ok) {
-    showToast(res?.error || 'Ghost Tab error');
+    showToast(res?.error || t('Ghost Tab error'));
     return;
   }
   await refreshGhostStatus();
-  showToast(closing ? 'Private Ghost Tab closed' : 'Private copy opened; original tab unchanged');
+  showToast(closing ? t('Private Ghost Tab closed') : t('Private copy opened; original tab unchanged'));
 });
 
 $('btn-menu-new-ghost').addEventListener('click', async () => {
   $('more-menu').classList.add('hidden');
   const res = await sendMsg({ type: 'OPEN_GHOST_TAB' });
   if (!res || !res.ok) {
-    showToast(res?.error || 'Could not open Ghost Tab');
+    showToast(res?.error || t('Could not open Ghost Tab'));
     return;
   }
   window.close();
@@ -2387,15 +2432,49 @@ $('btn-ghost-burn').addEventListener('click', async () => {
       ? await sendMsg({ type: 'BURN_ALL_GHOST_TABS', closeTabs: true })
       : await sendMsg({ type: 'BURN_GHOST_TAB', closeTab: true });
   if (!res || !res.ok) {
-    showToast(res?.error || 'Could not close Ghost Tabs');
+    showToast(res?.error || t('Could not close Ghost Tabs'));
     return;
   }
   await refreshGhostStatus();
-  showToast('Private storage clears when the last private window closes.', 6000);
+  showToast(t('Private storage clears when the last private window closes.'), 6000);
 });
 
 $('btn-import-external').addEventListener('click', openImportWindow);
 $('btn-menu-import').addEventListener('click', openImportWindow);
+
+async function openManager(route = 'home') {
+  await api.tabs.create({url:api.runtime.getURL('src/manager.html') + '#' + route});
+  window.close();
+}
+
+$('btn-manager').addEventListener('click', () => openManager());
+$('btn-menu-manager').addEventListener('click', () => openManager());
+$('btn-advanced-generator').addEventListener('click', () => openManager('generator'));
+api.runtime.onMessage?.addListener(message => {
+  if (message.type === 'MANAGER_LOCKED' && vaultData) location.reload();
+});
+
+const languageSelect = $('language-select');
+languageSelect.value = languagePreference;
+languageSelect.addEventListener('change', async () => {
+  languageSelect.disabled = true;
+  try {
+    languagePreference = await setLanguage(languageSelect.value);
+  } catch {
+    languageSelect.value = languagePreference;
+    showToast(t('Could not save language.'));
+    return;
+  } finally {
+    languageSelect.disabled = false;
+  }
+  translateMarkup();
+  if (vaultData) {
+    $('settings-storage-info').textContent = formatStorageLabel(storageInfo);
+    $('settings-bio-label').textContent = t('Unlock with {method}', {method:bioInfo.label || 'Touch ID'});
+    renderAll({preserveDrafts:true});
+  }
+  languageSelect.focus({preventScroll:true});
+});
 
 // Boot
 initWidgets();

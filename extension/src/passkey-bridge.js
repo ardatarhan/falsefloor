@@ -36,7 +36,8 @@
     }
   }
 
-  function showApprovalCard({ mode, rpId, rpName, userName, matches = [] }) {
+  async function showApprovalCard({ mode, rpId, rpName, userName, matches = [] }) {
+    const msg = globalThis.__ffOverlayMessages ? await globalThis.__ffOverlayMessages(sendMsg) : (text) => text;
     clearPrompt();
     return new Promise((resolve) => {
       let settled = false;
@@ -181,27 +182,27 @@
       bName.textContent = 'Falsefloor';
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = 'Passkey';
+      badge.textContent = msg('Passkey');
       brand.append(emblem, bName, badge);
 
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'close-btn';
       closeBtn.textContent = '✕';
-      closeBtn.title = 'Cancel';
+      closeBtn.title = msg('Cancel');
       closeBtn.addEventListener('click', () => done({ decision: 'cancel' }));
       head.append(brand, closeBtn);
 
       const titleWrap = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'title';
-      title.textContent = mode === 'create' ? 'Create passkey?' : 'Sign in with passkey';
+      title.textContent = mode === 'create' ? msg('Create passkey?') : msg('Sign in with passkey');
       const sub = document.createElement('div');
       sub.className = 'sub';
       sub.textContent =
         mode === 'create'
-          ? 'Generate an ES256 passkey inside your encrypted vault.'
-          : `Choose a saved passkey for ${rpId}`;
+          ? msg('Generate an ES256 passkey inside your encrypted vault.')
+          : msg('Choose a saved passkey for {rpId}').replace('{rpId}', () => rpId);
       titleWrap.append(title, sub);
 
       card.append(head, titleWrap);
@@ -216,10 +217,10 @@
         rpEl.textContent = rpName && rpName !== rpId ? `${rpName} (${rpId})` : rpId;
         const acctEl = document.createElement('div');
         acctEl.className = 'acct';
-        acctEl.textContent = userName || 'Account';
+        acctEl.textContent = userName || msg('Account');
         const algEl = document.createElement('div');
         algEl.className = 'alg';
-        algEl.textContent = 'ES256 (P-256) · Private key stays in vault';
+        algEl.textContent = msg('ES256 (P-256) · Private key stays in vault');
         box.append(rpEl, acctEl, algEl);
         card.appendChild(box);
       } else {
@@ -252,13 +253,13 @@
       const primary = document.createElement('button');
       primary.type = 'button';
       primary.className = 'btn btn-primary';
-      primary.textContent = mode === 'create' ? 'Save in Falsefloor' : 'Sign in';
+      primary.textContent = mode === 'create' ? msg('Save in Falsefloor') : msg('Sign in');
       primary.addEventListener('click', () => done({ decision: 'approve', selectedId }));
 
       const fallbackBtn = document.createElement('button');
       fallbackBtn.type = 'button';
       fallbackBtn.className = 'btn btn-ghost';
-      fallbackBtn.textContent = 'Use browser';
+      fallbackBtn.textContent = msg('Use browser');
       fallbackBtn.addEventListener('click', () => done({ decision: 'fallback' }));
 
       actions.append(primary, fallbackBtn);

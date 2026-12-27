@@ -42,7 +42,7 @@
   if (params.get('check') === 'storage') {
     window.addEventListener('load', () => setTimeout(() => {
       const meter = document.getElementById('capacity-summary');
-      console.assert(meter?.textContent.includes('95%') && meter.textContent.includes('Critical'), 'Critical capacity warning missing');
+      console.assert(meter?.textContent.includes('95') && meter.dataset.level === 'critical', 'Critical capacity warning missing');
       document.getElementById('btn-backups')?.click();
       setTimeout(() => {
         const form = document.getElementById('modal-form');
@@ -84,12 +84,12 @@
         state = 'lock';
         return { ok: true };
       case 'GET_CAPACITY': {
-        const limit = size / 2 - 64;
+        const limit = size / 2 - 68;
         const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
-        const used = Math.ceil(Number(params.get('usage')) * (mib - 64) / 100) || bytes(data);
+        const used = Math.ceil(Number(params.get('usage')) * (mib - 68) / 100) || bytes(data);
         const groups = ['cookies', 'history', 'passwords'].map(field => ({ field, bytes: bytes(data[field]) }));
         groups.push({ field: 'other', bytes: used - groups.reduce((sum, group) => sum + group.bytes, 0) });
-        return { ok: true, limit, used, groups, size, managedBackups, canGrow: managedBackups && size < 8 * mib };
+        return { ok: true, limit, used, groups, size, managedBackups, maxContainerSize:64*mib, canGrow:managedBackups && size < 64*mib };
       }
       case 'GET_BACKUPS':
         return { ok: true, items, purgeOnPanic, warning: params.get('warning') };
@@ -147,7 +147,11 @@
     windows: { create: async () => {} },
     scripting: { executeScript: async () => [] },
     permissions: { contains: async () => true, request: async () => true },
-    storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+    storage: { local: {
+      get: async () => ({uiLanguage:localStorage.getItem('previewLanguage')}),
+      set: async ({uiLanguage}) => { if (uiLanguage) localStorage.setItem('previewLanguage', uiLanguage); },
+      remove: async () => {},
+    } },
   };
 
   // Auto-navigation for screenshots: ?tab=settings&sub=totp&open=modal

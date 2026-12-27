@@ -8,7 +8,9 @@ native-host/nullvault-touchid
 
 # Generated dev previews and test outputs
 dev/preview.html
+dev/preview-manager.html
 dev/preview-import.html
+dev/preview-scanner.html
 dev/.results/
 
 # Python caches

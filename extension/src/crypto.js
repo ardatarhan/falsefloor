@@ -32,8 +32,10 @@ export class KdfUnavailableError extends Error {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const containerSizes = [2, 4, 8, 16, 32, 64].map(mib => mib * SLOT_SIZE);
+
 export function validContainerSize(size) {
-  return size === CONTAINER_SIZE || size === 2 * CONTAINER_SIZE || size === 4 * CONTAINER_SIZE;
+  return containerSizes.includes(size);
 }
 
 function validSlotSize(size) {
@@ -462,20 +464,27 @@ export function shredRealSlot(containerBytes) {
 }
 
 export function bytesToBase64(bytes) {
-  let binary = '';
-  const chunk = 0x8000;
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+  // Complete triples avoid padding between blocks and a vault-sized binary string.
+  const chunk = 3 * 8192;
+  const parts = [];
   for (let i = 0; i < bytes.length; i += chunk) {
-    const sub = bytes.subarray(i, Math.min(i + chunk, bytes.length));
-    binary += String.fromCharCode.apply(null, sub);
+    parts.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk))));
   }
-  return btoa(binary);
+  return parts.join('');
 }
 
 export function base64ToBytes(b64) {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(b64);
+  const chunk = 65536;
+  if (b64.length > chunk) b64 = b64.replace(/[\t\n\f\r ]/g, '');
+  const tail = Math.max(0, Math.ceil(b64.length / chunk) - 1) * chunk;
+  const last = atob(b64.slice(tail));
+  const bytes = new Uint8Array(tail / 4 * 3 + last.length);
+  for (let i = 0, offset = 0; i <= tail; i += chunk) {
+    const binary = i === tail ? last : atob(b64.slice(i, i + chunk));
+    if (i !== tail && binary.length !== chunk / 4 * 3) throw new Error('Invalid base64 padding.');
+    for (let j = 0; j < binary.length; j++) bytes[offset++] = binary.charCodeAt(j);
   }
   return bytes;
 }

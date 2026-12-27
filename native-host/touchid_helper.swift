@@ -321,7 +321,11 @@ case "scan-qr":
 case "check":
     let (avail, kind) = canUseBiometrics()
     let enrolled = avail ? keychainExists() : false
-    printJSON(["ok": true, "available": avail, "enrolled": enrolled, "label": kind])
+    printJSON(["ok": true, "available": avail, "enrolled": enrolled, "label": kind, "entryVerification": true])
+
+case "verify-entry":
+    let (verified, _) = authenticateBiometric(reason: "Falsefloor · Touch ID")
+    printJSON(["ok": verified, "verified": verified])
 
 case "enroll":
     let stdinData = FileHandle.standardInput.readDataToEndOfFile()

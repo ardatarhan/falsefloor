@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: "22"
       - name: Test storage and extension message handling
-        run: node --test tests/runtime.test.mjs tests/backups.test.mjs tests/recovery.test.mjs
+        run: node --test tests/*.test.mjs
 
       - name: Run build, manifest CSP, Native Host & watchdog tests
         env:
@@ -53,7 +53,9 @@ jobs:
       - name: Run transaction, scoped-watchdog & packaging unit tests
         env:
           CI: "true"
-        run: python3 -m unittest discover -s tests -v
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 tests/large_host.py
 
       - name: Verify no personal secrets or invalid CSP in built manifests
         shell: bash

@@ -14,7 +14,9 @@ Version 1.10.1 checks disk revisions atomically with the v2 host. Legacy hosts s
 
 ### 1. Dual-Slot Fixed-Size Container (`vault.bin`)
 
-- Total size: **2, 4 or 8 MiB**, fixed regardless of item count. Each slot occupies half the file.
+- Total size: **2, 4, 8, 16, 32 or 64 MiB**, fixed regardless of item count. Each slot occupies half the file.
+- Password history, recovery codes, attachments, trash and activity use the same encryption as their vault. Expired trash is hidden after 30 days and discarded on the next save. Old snapshots can retain deleted records. External encrypted copies survive panic and reset; the destination path and rotation ledger are stored locally outside the vault.
+- Per-login Touch ID is an additional application prompt, not cryptographic separation. Earlier clients, someone who can independently decrypt an exported container, or a compromised extension runtime are outside that protection. A biometric-capable Mac with the updated helper is needed to access protected logins in the manager. Clipboard clearing is best effort; browser focus, permissions or closing the tab can prevent it.
 - Default layout (2 MiB):
   - Bytes `0 .. 1,048,575` (**Slot A**, 1 MiB): Primary vault.
   - Bytes `1,048,576 .. 2,097,151` (**Slot B**, 1 MiB): Secondary / duress vault.

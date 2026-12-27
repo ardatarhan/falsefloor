@@ -1,5 +1,12 @@
 import { makeSiteIcon } from './brand-icons.js';
 import { decodeImportBytes, MAX_IMPORT_BYTES, parseImportFile } from './importers.js';
+import { initLanguage, translatePage, translator } from './i18n.js';
+import { translateError } from './errors.js';
+import messages from './tools-messages.js';
+
+await initLanguage();
+translatePage(messages);
+const t = translator(messages);
 
 const api = typeof browser !== 'undefined' ? browser : chrome;
 const $ = (id) => document.getElementById(id);
@@ -75,7 +82,7 @@ function renderSources() {
     title.textContent = src.name;
     const path = document.createElement('div');
     path.className = 'src-path';
-    path.textContent = src.path;
+    path.textContent = t(src.path);
     text.append(title, path);
     const tag = document.createElement('span');
     tag.className = 'src-tag';
@@ -94,53 +101,52 @@ function renderPreview(fileName) {
 
   const sample = $('imp-sample');
   sample.textContent = '';
-  const rows = [
-    ...parsed.passwords.map((p) => ({ title: p.title, sub: p.username || p.url, url: p.url })),
-    ...parsed.notes.map((n) => ({ title: n.title, sub: 'Secure note', url: '' })),
-  ];
-  for (const r of rows.slice(0, 5)) {
+  const count = parsed.passwords.length + parsed.notes.length;
+  for (let i = 0; i < Math.min(count, 5); i++) {
+    const password = parsed.passwords[i];
+    const r = password || parsed.notes[i - parsed.passwords.length];
     const card = document.createElement('div');
     card.className = 'item-card';
     const main = document.createElement('div');
     main.className = 'item-main';
-    const t = document.createElement('div');
-    t.className = 'item-title';
-    t.textContent = r.title;
+    const title = document.createElement('div');
+    title.className = 'item-title';
+    title.textContent = r.title;
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    sub.textContent = r.sub || '—';
-    main.append(t, sub);
-    card.append(makeSiteIcon({ title: r.title, url: r.url, preferGlobe: Boolean(r.url) }), main);
+    sub.textContent = password ? password.username || password.url || '—' : t('Secure note');
+    main.append(title, sub);
+    card.append(makeSiteIcon({ title: r.title, url: password?.url || '', preferGlobe: Boolean(password?.url) }), main);
     sample.appendChild(card);
   }
-  if (rows.length > 5) {
+  if (count > 5) {
     const more = document.createElement('div');
     more.className = 'sample-more';
-    more.textContent = `and ${rows.length - 5} more item(s)`;
+    more.textContent = t('and {count} more', { count: count - 5 });
     sample.appendChild(more);
   }
-  if (rows.length === 0) sample.classList.add('hidden');
-  else sample.classList.remove('hidden');
+  sample.classList.toggle('hidden', count === 0);
 
   const warn = $('imp-warnings');
   warn.textContent = '';
   for (const w of parsed.warnings) {
     const line = document.createElement('div');
-    line.textContent = w;
+    const count = w.match(/^\d+/)?.[0];
+    line.textContent = count ? t(w.replace(/^\d+/, '{count}'), { count }) : t(w);
     warn.appendChild(line);
   }
   warn.classList.toggle('hidden', parsed.warnings.length === 0);
 
   const total = parsed.passwords.length + parsed.totp.length + parsed.notes.length;
   $('imp-go').disabled = total === 0;
-  $('imp-go').textContent = total > 0 ? `Import ${total} item${total === 1 ? '' : 's'}` : 'Nothing to import';
+  $('imp-go').textContent = total > 0 ? t('Import ({count})', { count: total }) : t('Nothing to import');
 }
 
 async function handleFile(file) {
   showError('');
   if (!file) return;
   if (file.size > MAX_IMPORT_BYTES) {
-    showError('File is too large (max 10 MB).');
+    showError(t('File is too large (max 10 MB).'));
     return;
   }
   try {
@@ -151,7 +157,7 @@ async function handleFile(file) {
     showStep('preview');
   } catch (err) {
     parsed = null;
-    showError(err?.message || 'Could not read file.');
+    showError(t(err?.message || 'Could not read file.'));
   }
 }
 
@@ -159,7 +165,7 @@ async function runImport() {
   if (!parsed) return;
   const btn = $('imp-go');
   btn.disabled = true;
-  btn.textContent = 'Encrypting...';
+  btn.textContent = t('Encrypting...');
   showError('');
   try {
     const res = await sendMsg({
@@ -167,24 +173,24 @@ async function runImport() {
       items: { passwords: parsed.passwords, totp: parsed.totp, notes: parsed.notes },
     });
     if (!res || !res.ok) {
-      showError(res?.error || 'Import failed.');
+      showError(res?.error ? translateError(res.error) : t('Import failed.'));
       btn.disabled = false;
-      btn.textContent = 'Retry';
+      btn.textContent = t('Retry');
       return;
     }
     const parts = [];
-    if (res.added.passwords) parts.push(`${res.added.passwords} password(s)`);
-    if (res.added.totp) parts.push(`${res.added.totp} 2FA code(s)`);
-    if (res.added.notes) parts.push(`${res.added.notes} note(s)`);
-    let text = parts.length ? `Added ${parts.join(', ')}.` : 'No new items added.';
-    if (res.duplicates) text += ` Skipped ${res.duplicates} duplicate(s).`;
+    if (res.added.passwords) parts.push(`${t('Passwords')}: ${res.added.passwords}`);
+    if (res.added.totp) parts.push(`${t('2FA codes')}: ${res.added.totp}`);
+    if (res.added.notes) parts.push(`${t('Notes')}: ${res.added.notes}`);
+    let text = parts.length ? parts.join(' · ') : t('No new items added.');
+    if (res.duplicates) text += ` ${t('Duplicates skipped: {count}', { count: res.duplicates })}`;
     $('imp-done-text').textContent = text;
     parsed = null;
     showStep('done');
   } catch (err) {
-    showError(err?.message || 'Import failed.');
+    showError(err?.message ? translateError(err.message) : t('Import failed.'));
     btn.disabled = false;
-    btn.textContent = 'Retry';
+    btn.textContent = t('Retry');
   }
 }
 

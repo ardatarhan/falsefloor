@@ -87,10 +87,25 @@ Outputs:
 - `dist/chrome/` & `dist/falsefloor-chrome.zip` — Chrome, Edge, Brave, Opera
 - `dist/firefox/` & `dist/falsefloor-firefox.xpi` — Firefox 115+
 
-### Backups and capacity (1.11)
+### Language and appearance
+
+Settings → Appearance → Language follows the browser by default. Choose English, Türkçe, Deutsch, Français, Español or Русский to override it for this browser profile. Unsupported browser languages fall back to English. The language changes in the popup without reloading the vault; reopen existing import and scanner windows to apply it there. Translations are bundled offline and never applied to your saved data.
+
+Choose Gold, Sapphire, Titanium, Emerald or Violet in the same section. The interface respects your system's reduced-motion preference.
+
+### Vault manager (2.0)
+
+Click the popup logo or choose Open vault manager from the menu. Alt+Shift+F opens the manager, Alt+Shift+G opens its generator and Alt+Shift+L locks the vault (if the browser has not reserved the shortcut). Press ? in the manager for local shortcuts. Unlock via the regular popup. The same lock applies to every open view.
+
+- Customize Overview. Use Library to add logins, cards, identities, bookmarks, notes or files (up to 16 MiB per file, subject to remaining capacity). Search, filter by folder, tag or favorite and sort. Files and recovery codes stay inside the encrypted vault. A downloaded file is a separate, unencrypted copy.
+- Security checks nonprotected passwords locally for weakness, reuse, age and due dates. The score is a heuristic, not a breach check. Select a login to set its reminder, manage recovery codes or restore one of its last five distinct passwords. Review duplicate matches before merging; the selected record keeps its identity. Deleted library items stay in Trash for 30 days, counting toward capacity until purged. Activity shows up to 200 recent events, not a tamper-proof audit trail.
+- With the updated macOS host and biometric helper, enable Touch ID on a login to require a fresh biometric check for manager access. Protected items cannot autofill. This is a UI access control, not a separate encryption key. Update all clients first. Changing the secondary password requires its current value.
+- Backups compares the selected snapshot against the open vault or another selected backup. Provide the passwords used at the time. External copies are optional: choose an attached folder in the native chooser (macOS, Windows, or Linux with Zenity/KDialog). Daily and manual copies are mirrored separately, up to seven each. Use Load .vault to restore one. The local snapshot remains available if the drive is absent. Reconnect it to the same location and check backup status. External copies are **not** erased on panic, reset or disable; reset disconnects the folder. A bound backup still requires its original device key.
+
+### Backups and capacity
 
 - Under Settings, review the active vault's encoded payload and available space. Categories are estimates: compressing records together changes the result. Warnings begin at 80% and 95%.
-- Update the extension **and host** on every browser sharing the file before expanding. Choose a 4 or 8 MiB disk container, confirm and enter both passwords. The vault does not grow automatically. Older clients cannot open expanded files. Browser-only vaults remain 2 MiB.
+- Update the extension **and host** on every browser sharing the file before expanding. Choose a 4, 8, 16, 32 or 64 MiB disk container, confirm and enter both passwords. Each half gets half of the total before overhead. The vault does not grow automatically. Older clients cannot open expanded files. Browser-only vaults remain 2 MiB.
 - While the browser runs, the extension periodically checks for a daily snapshot of the last committed encrypted file. The first snapshot of a UTC day is kept, not every change. Make a manual backup after important changes. The seven latest daily snapshots, seven manual copies and seven safety copies are retained separately.
 - Restore requires the password from the backup and the matching device key if bound. It replaces both halves, including their passwords and the previous size. A safety snapshot is required before replacing an existing file or expanding it. Verify the restored vault before relying on it. Old snapshots can become unusable after changing device binding.
 - Panic wipes remove managed backups by default. Changing this policy requires both passwords. Choosing to keep them allows recovery but weakens panic protection. Copies you exported yourself are outside this policy. Local snapshots do not protect against disk loss, profile removal or extension removal: keep an independent encrypted copy.

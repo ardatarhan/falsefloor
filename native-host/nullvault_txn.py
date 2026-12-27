@@ -22,7 +22,7 @@ import stat
 import sys
 import time
 
-CONTAINER_SIZES = (2097152, 4194304, 8388608)
+CONTAINER_SIZES = tuple(mib * 1048576 for mib in (2, 4, 8, 16, 32, 64))
 MAX_CHUNK_BYTES = 262144
 TXN_DIR_NAME = ".txn"
 LOCK_FILE_NAME = ".lock"
@@ -45,32 +45,59 @@ def open_secure(path, flags, mode=0o600):
     return os.open(path, flags, mode)
 
 
+# One native port processes one request at a time. Keep only the next offset
+# and digests, never vault bytes or an open descriptor between requests.
+_sequential_read = None
+
+
+def _identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def read_container(path, offset=0, length=0, destination=None):
     """Hash a stable container, optionally collecting a range or streaming a copy."""
+    global _sequential_read
+    previous, _sequential_read = _sequential_read, None
     fd = open_secure(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as f:
         initial = os.fstat(fd)
         size = initial.st_size
         if not stat.S_ISREG(initial.st_mode) or size not in CONTAINER_SIZES:
             raise ValueError(f"Invalid container size: {size}")
-        if offset + length > size:
+        if offset < 0 or length < 0 or offset + length > size:
             raise ValueError("Invalid chunk range")
-        digest = hashlib.sha256()
-        data = b""
-        for start in range(0, size, MAX_CHUNK_BYTES):
-            chunk = f.read(MAX_CHUNK_BYTES)
-            if len(chunk) != MAX_CHUNK_BYTES:
-                raise ValueError("Incomplete vault read")
-            digest.update(chunk)
-            if destination is not None:
-                destination.write(chunk)
-            if length and start < offset + length and start + len(chunk) > offset:
-                data += chunk[max(0, offset - start):offset + length - start]
-        final = os.stat(path, follow_symlinks=False)
-        if (not os.path.samestat(initial, final) or initial.st_mtime_ns != final.st_mtime_ns
-                or final.st_size != size):
+        identity = _identity(initial)
+        # Rehash the whole file for the final frame, arbitrary ranges, copies
+        # and all non-transfer operations (including CAS and backup validation).
+        sequential = (destination is None and length == MAX_CHUNK_BYTES
+                      and offset % MAX_CHUNK_BYTES == 0 and offset + length < size)
+        if sequential and previous and previous[:3] == (path, identity, offset):
+            revision, hashes = previous[3:]
+            f.seek(offset)
+            data = f.read(length)
+            if len(data) != length or hashlib.sha256(data).digest() != hashes[offset // MAX_CHUNK_BYTES]:
+                raise ValueError("Vault changed during read")
+        else:
+            digest = hashlib.sha256()
+            hashes = []
+            data = b""
+            for start in range(0, size, MAX_CHUNK_BYTES):
+                chunk = f.read(MAX_CHUNK_BYTES)
+                if len(chunk) != MAX_CHUNK_BYTES:
+                    raise ValueError("Incomplete vault read")
+                digest.update(chunk)
+                if sequential:
+                    hashes.append(hashlib.sha256(chunk).digest())
+                if destination is not None:
+                    destination.write(chunk)
+                if length and start < offset + length and start + len(chunk) > offset:
+                    data += chunk[max(0, offset - start):offset + length - start]
+            revision = digest.hexdigest()
+        if _identity(os.stat(path, follow_symlinks=False)) != identity:
             raise ValueError("Vault changed during read")
-        return digest.hexdigest(), size, data
+        if sequential:
+            _sequential_read = path, identity, offset + length, revision, hashes
+        return revision, size, data
 
 
 def get_txn_dir(vault_dir):

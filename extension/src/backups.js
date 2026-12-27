@@ -90,6 +90,7 @@ export async function readLocalBackup(id) {
 }
 
 export async function createLocalBackup({revision, bytes}, kind, protectId) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== CONTAINER_SIZE) throw new Error('Invalid browser vault size.');
   const createdAt = Date.now();
   const today = entry => entry.kind === 'daily' && Math.floor(entry.createdAt / DAY) === Math.floor(createdAt / DAY);
   let damagedId;

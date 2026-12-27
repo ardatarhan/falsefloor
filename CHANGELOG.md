@@ -2,7 +2,17 @@
 
 All notable changes to Falsefloor are documented in this file.
 
-## [1.11.0] - Unreleased
+## [2.0.0] - 2026-12-27
+
+- Open the full-page manager from the popup logo or Alt+Shift+F. Customize the overview, filter and sort records by folder, tag or favorite, and use the password, phrase and PIN generator.
+- Check password health locally, set rotation reminders, merge duplicates, save recovery codes and review the last five distinct passwords. Require Touch ID for individual logins on supported Macs.
+- Store encrypted files, cards and identities. Recover deleted library records for 30 days and review recent activity. Changing the secondary password now requires the existing secondary password and preserves its data.
+- Compare verified snapshots and optionally mirror encrypted backups to a chosen folder. Host 2.0 supports 16, 32 and 64 MiB disk vaults.
+
+- Follow the browser language or choose English, Turkish, German, French, Spanish or Russian under Settings → Appearance. Translations are included offline.
+- Refresh the vault, unlock screen, settings and navigation. Add Emerald and Violet accents and respect reduced motion.
+
+## [1.11.0] - 2026-12-27
 
 - Keep encrypted daily and manual backups locally. Verify backups before restore and take a safety copy before replacement. Choose whether a panic wipe removes managed backups.
 - Show compressed usage, estimated category sizes and warnings at 80% and 95%.

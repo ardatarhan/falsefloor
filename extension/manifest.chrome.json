@@ -1,7 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Falsefloor",
-  "version": "1.11.0",
+  "version": "2.0.0",
+  "commands": {
+    "open-manager": {"suggested_key": {"default": "Alt+Shift+F"}, "description": "Falsefloor · Vault"},
+    "open-generator": {"suggested_key": {"default": "Alt+Shift+G"}, "description": "Falsefloor · Generator"},
+    "lock-vault": {"suggested_key": {"default": "Alt+Shift+L"}, "description": "Falsefloor · Lock"}
+  },
   "description": "Zero-network dual-slot encrypted browser vault for passwords, 2FA, sessions, and history.",
   "icons": {
     "16": "icons/icon16.png",

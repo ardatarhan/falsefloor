@@ -1,3 +1,10 @@
+import { translator } from './i18n.js';
+
+const t = translator({
+  Decrease: ['Azalt','Verringern','Diminuer','Disminuir','Уменьшить'],
+  Increase: ['Artır','Erhöhen','Augmenter','Aumentar','Увеличить'],
+});
+
 // Falsefloor custom UI widgets (zero dependencies, no innerHTML).
 // Replaces native-looking controls with consistent, themeable components.
 
@@ -248,6 +255,8 @@ function upgradeSelect(sel) {
   const refresh = () => {
     const o = sel.options[sel.selectedIndex];
     val.textContent = o ? o.textContent : '';
+    const label = sel.closest('.row')?.querySelector('.row-title');
+    if (label) btn.setAttribute('aria-label', `${label.textContent}: ${val.textContent}`);
   };
   refresh();
   sel._cs = { refresh };
@@ -295,11 +304,11 @@ function upgradeStepper(input) {
   const minus = document.createElement('button');
   minus.type = 'button';
   minus.textContent = '−';
-  minus.setAttribute('aria-label', 'Decrease');
+  minus.setAttribute('aria-label', t('Decrease'));
   const plus = document.createElement('button');
   plus.type = 'button';
   plus.textContent = '+';
-  plus.setAttribute('aria-label', 'Increase');
+  plus.setAttribute('aria-label', t('Increase'));
 
   input.parentNode.insertBefore(wrap, input);
   wrap.append(minus, input, plus);
@@ -352,6 +361,7 @@ function applyTheme(name) {
   }
   document.querySelectorAll('.swatch').forEach((s) => {
     s.classList.toggle('active', s.dataset.themeSet === name);
+    s.setAttribute('aria-pressed', String(s.dataset.themeSet === name));
   });
 }
 
@@ -380,6 +390,11 @@ export function setTabBadges({ passwords = 0, cookies = 0, history = 0 }) {
 
 /* ------------------------------------------------------------------ */
 export function syncWidgets() {
+  for (const stepper of document.querySelectorAll('.stepper')) {
+    const [minus, plus] = stepper.querySelectorAll('button');
+    minus.setAttribute('aria-label', t('Decrease'));
+    plus.setAttribute('aria-label', t('Increase'));
+  }
   document.querySelectorAll('select[data-cselect]').forEach((s) => s._cs?.refresh());
 }
 

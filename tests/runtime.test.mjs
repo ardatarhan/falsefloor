@@ -47,6 +47,8 @@ function native(request) {
       assert.equal(staged.transactionId,transactionId);
       disk=staged.data; return {ok:true,revision:hash(disk)};
     case 'se_status': return {ok:true,enabled:false,available:true};
+    case 'bio_status': return {ok:true,available:true,entryVerification:true};
+    case 'bio_verify_entry': return {ok:true,verified:true};
     case 'browser_info': case 'arm_watchdog': return {ok:true,pid:125};
     default: return {ok:true};
   }
@@ -63,12 +65,23 @@ const browser = globalThis.browser = {
   browsingData:{remove:async()=>removed.push('global')},
   bookmarks:{getTree:async()=>[bookmark],get:async()=>[bookmark],remove:async id=>removed.push(id)},
 };
+browser.runtime.getURL = path => 'moz-extension://test/' + path;
 const storage = await import('../extension/src/storage.js');
 await import('../extension/src/background.js');
 const send = msg => new Promise(resolve=>onMessage(structuredClone(msg),{id:'test'},r=>resolve(structuredClone(r))));
 function reset(v=2) {
   protocol=v; disk=null; fail=null; browser.storage.local=memory();browser.storage.session=memory(); removed=[];cookies=[];history=[];tabs=[];
 }
+test('language requests work while storage is offline and still enforce the extension sender', async () => {
+  reset();
+  fail = 'offline';
+  await browser.storage.local.set({uiLanguage:'tr'});
+  const request = {type:'GET_UI_LANGUAGE'};
+  assert.deepEqual(await send(request), {ok:true, language:'tr'});
+  const other = await new Promise(resolve => onMessage(request, {id:'other'}, resolve));
+  assert.equal(other.ok, false);
+  assert.equal(other.language, undefined);
+});
 test('v1 and v2 round trips; changed bytes cannot overwrite a newer session',async()=>{
   for(const v of [1,2]) {
     reset(v); disk=Buffer.alloc(size,9);
@@ -123,4 +136,44 @@ test('real message router: private tabs, failed writes, stale edits, locking and
   const locked=await send({type:'LOCK'});assert.equal(locked.ok,true,locked.error);
   assert.deepEqual(removed.sort(),['https://example.org/','regular']);
   assert.equal(cookies[0].name,'private');
+});
+test('protected records require fresh verification; other edits preserve the secret and its history',async()=>{
+  reset();
+  const setup={type:'SETUP_VAULT',mode:'native',expectedRevision:null,realPassword:'test-master',decoyPassword:'test-secondary'};
+  assert.equal((await send(setup)).ok,true);
+  const manage = msg => new Promise(resolve=>onMessage(msg,{id:'test',url:browser.runtime.getURL('src/manager.html#library')},r=>resolve(structuredClone(r))));
+  let state = await manage({type:'MANAGER_GET'});
+  const change = async payload => {
+    state = await manage({type:'MANAGER_CHANGE',revision:state.revision,...payload});
+    assert.equal(state.ok,true,state.error);
+  };
+  const entry={title:'Example',username:'alice',url:'https://example.net/',password:'before',recoveryCodes:['test-code']};
+  await change({op:'save',field:'passwords',item:entry});
+  const id=state.data.passwords[0].id;
+  await change({op:'save',field:'passwords',item:{...entry,id,password:'secret-after',touchRequired:true}});
+  assert.equal(state.data.passwords[0].password,undefined);
+  const read={type:'MANAGER_READ',field:'passwords',id};
+  fail='bio_verify_entry';
+  assert.equal((await manage(read)).ok,false);
+  assert.equal((await manage({type:'MANAGER_CHANGE',op:'delete',field:'passwords',id,revision:state.revision})).ok,false);
+  const before=(await send({type:'GET_STATUS'})).data.passwords;
+  assert.equal(before[0].recoveryCodes,undefined);
+  assert.equal(before[0].passwordHistory,undefined);
+  assert.equal((await send({type:'SAVE_DATA',field:'passwords',before,value:[]})).ok,false);
+  const login = await new Promise(resolve=>onMessage({type:'GET_LOGIN_SECRET_FOR_TAB',id},{id:'test',tab:{id:5,url:entry.url}},resolve));
+  assert.equal(login.ok,false);
+  fail=null;
+  assert.equal((await send({type:'SAVE_DATA',field:'passwords',before,value:[...before,{id:'second',title:'Other',password:'other'}]})).ok,true);
+  await send({type:'LOCK'});
+  const reopened=await send({type:'UNLOCK',password:setup.realPassword});
+  assert.equal(reopened.data.passwords[0].password,undefined);
+  const full=await manage(read);
+  assert.equal(full.item.password,'secret-after');
+  assert.deepEqual(full.item.recoveryCodes,['test-code']);
+  assert.equal(full.item.passwordHistory[0].password,'before');
+  fail='bio_verify_entry';
+  assert.equal((await manage(read)).ok,false);
+  fail=null;
+  await send({type:'LOCK'});
+  assert.equal((await manage(read)).ok,false);
 });

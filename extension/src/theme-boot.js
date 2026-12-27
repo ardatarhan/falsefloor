@@ -2,7 +2,7 @@
 (function () {
   try {
     var t = localStorage.getItem('ks_theme');
-    if (t === 'gold' || t === 'sapphire' || t === 'titanium') {
+    if (['gold', 'sapphire', 'titanium', 'emerald', 'violet'].includes(t)) {
       document.documentElement.setAttribute('data-theme', t);
     }
   } catch (e) {

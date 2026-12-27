@@ -146,11 +146,11 @@
     <!-- ============ VAULT ============ -->
     <section id="view-vault" class="view hidden">
       <header class="topbar">
-        <div class="brand-mark" title="Falsefloor">
+        <button type="button" class="brand-mark" id="btn-manager" title="Open vault manager">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3.5L20.5 8L12 12.5L3.5 8Z"/><path d="M3.5 13L12 17.5L20.5 13"/><path d="M6.5 17.8L12 20.7L17.5 17.8"/><circle cx="12" cy="8" r="1.2" fill="currentColor" stroke="none"/>
           </svg>
-        </div>
+        </button>
         <div class="search-wrap">
           <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
@@ -179,6 +179,10 @@
 
       <!-- Overflow menu (custom popover) -->
       <div id="more-menu" class="popover hidden" role="menu">
+        <button id="btn-menu-manager" class="menu-item" role="menuitem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M9 10h12"/></svg>
+          Open vault manager
+        </button>
         <button id="btn-menu-new-ghost" class="menu-item" role="menuitem">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5V11a7 7 0 0 1 14 0v8.5l-2.3-1.8-2.3 1.8L12 17.7l-2.4 1.8-2.3-1.8L5 19.5z"/><circle cx="9.5" cy="11" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="11" r="1" fill="currentColor" stroke="none"/></svg>
           New Ghost Tab (private window)
@@ -390,6 +394,7 @@
 
         <!-- ===== Generator ===== -->
         <div id="tab-generator" class="pane hidden">
+          <button type="button" id="btn-advanced-generator" class="link-btn">Passphrases, PINs and custom rules</button>
           <div class="gen-card">
             <code id="gen-output"></code>
             <div class="strength-row">
@@ -488,7 +493,21 @@
                 <button type="button" class="swatch" data-theme-set="gold" title="Gold"><i></i></button>
                 <button type="button" class="swatch" data-theme-set="sapphire" title="Sapphire"><i></i></button>
                 <button type="button" class="swatch" data-theme-set="titanium" title="Titanium"><i></i></button>
+                <button type="button" class="swatch" data-theme-set="emerald" title="Emerald"><i></i></button>
+                <button type="button" class="swatch" data-theme-set="violet" title="Violet"><i></i></button>
               </div>
+            </div>
+            <div class="row">
+              <label class="row-title" for="language-select">Language</label>
+              <select id="language-select">
+                <option value="auto">Automatic</option>
+                <option value="en" lang="en">English</option>
+                <option value="tr" lang="tr">Türkçe</option>
+                <option value="de" lang="de">Deutsch</option>
+                <option value="fr" lang="fr">Français</option>
+                <option value="es" lang="es">Español</option>
+                <option value="ru" lang="ru">Русский</option>
+              </select>
             </div>
           </div>
 
@@ -567,7 +586,7 @@
         </button>
         <button class="tab" data-tab="settings" title="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle class="knob" cx="9" cy="7" r="2.2"/><circle class="knob" cx="15" cy="17" r="2.2"/></svg>
-          <span>Settings</span>
+          <span>Options</span>
         </button>
         <span class="tab-indicator"></span>
       </nav>

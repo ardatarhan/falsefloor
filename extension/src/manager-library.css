@@ -1,0 +1,35 @@
+.lib-page { container-type: inline-size; }
+.lib-tools input[type=search] { flex: 1 1 14rem; }
+.lib-tools select { width: auto; max-width: min(100%, 16rem); text-overflow: ellipsis; }
+.lib-tools > .line:last-child { font-size: .88rem; gap: 8px; }
+.lib-tools > .line:last-child :is(select,button) { font-size: inherit; padding: 7px 10px; }
+.lib-tools .muted { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.lib-chooser { border-block: 1px solid var(--line); padding-block: 12px; }
+.lib-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; align-items: start; }
+.lib-list.panel { padding: 8px; max-height: 67dvh; overflow-y: auto; scrollbar-width: thin; }
+.lib-list > .line { padding: 12px 4px 4px; }
+button.lib-row { width: 100%; padding: 12px; justify-content: flex-start; text-align: start; background: transparent; border-color: transparent; gap: 12px; }
+.lib-row + .lib-row { margin-top: 3px; }
+.lib-page button[aria-pressed=true] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.lib-mark { flex: none; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; color: var(--accent); font-size: 1.12rem; }
+.lib-summary { display: grid; min-width: 0; gap: 3px; }
+.lib-summary > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-summary small { font-weight: 400; font-size: .84rem; }
+.lib-aside > .empty { border: 1px dashed var(--line-2); border-radius: var(--radius); padding: 5rem 1rem; }
+.lib-detail h2 { font-size: 1.55rem; }
+.lib-detail h3 { margin-top: .75rem; }
+.lib-star { font-size: 1.25rem; padding: 5px 12px; }
+.lib-value { border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 6px; }
+.lib-value small { margin-inline-end: auto; font-size: .9rem; }
+.lib-value button { padding: 5px 9px; font-size: .81rem; }
+.lib-value > div:last-child { white-space: pre-wrap; max-height: 35dvh; overflow: auto; }
+.lib-secret { font: 1rem/1.6 ui-monospace, monospace; color: var(--accent-hover); }
+.lib-check, .lib-inline { display: flex; gap: 10px; align-items: center; }
+.lib-inline button { flex-shrink: 0; }
+@container (width < 720px) {
+  .lib-body { grid-template-columns: minmax(0, 1fr); }
+  .lib-list.panel { max-height: 39dvh; }
+  .lib-tools select { flex: 1 1 8rem; max-width: 100%; }
+  .lib-tools input[type=search] { flex-basis: 100%; }
+  .lib-aside { scroll-margin-block-start: 12px; }
+}

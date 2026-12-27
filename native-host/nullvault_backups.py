@@ -18,7 +18,7 @@ import nullvault_txn as txn
 KINDS = ('daily', 'manual', 'safety')
 DAY_MS = 86400000
 LIMIT = 7
-NAME = re.compile(r'ff-([a-f0-9]{32})-(daily|manual|safety)-([0-9]{13})-([0-9]{7})-'
+NAME = re.compile(r'ff-([a-f0-9]{32})-(daily|manual|safety)-([0-9]{13})-([1-9][0-9]{6,7})-'
                   r'([a-f0-9]{64})-(none|[a-f0-9]{64})\.bin')
 PART = re.compile(r'\.ff-[a-f0-9]{32}\.part')
 POLICY = '.keep-on-panic'

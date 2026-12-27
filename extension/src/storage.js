@@ -79,6 +79,44 @@ async function sendNative(payload) {
   });
 }
 
+export {sendNative as sendHostCommand};
+
+// One port per transfer, with exactly one outstanding request. Reusing the host
+// lets it verify sequential reads without rescanning the file for every chunk.
+async function transfer(maxContainerSize, operation) {
+  // Older hosts may exit after each request. Preserve their one-shot protocol.
+  if (maxContainerSize <= 4 * CONTAINER_SIZE || typeof api.runtime.connectNative !== 'function') {
+    return operation(sendNative);
+  }
+  const port = api.runtime.connectNative(NATIVE_HOST_NAME);
+  let pending, disconnected;
+  port.onMessage.addListener(response => {
+    pending?.resolve(response);
+    pending = null;
+  });
+  port.onDisconnect.addListener(() => {
+    disconnected = new Error(port.error?.message || api.runtime.lastError?.message || 'Native host disconnected.');
+    pending?.reject(disconnected);
+    pending = null;
+  });
+  try {
+    return await operation(request => new Promise((resolve, reject) => {
+      if (disconnected) return reject(disconnected);
+      pending = {resolve, reject};
+      port.postMessage(request);
+    }));
+  } finally {
+    if (!disconnected) port.disconnect();
+  }
+}
+
+function sizeLimit({mode, protocol, managedBackups, maxContainerSize}) {
+  if (mode !== 'native' || protocol !== 2 || !managedBackups) return CONTAINER_SIZE;
+  if (maxContainerSize === undefined) return 4 * CONTAINER_SIZE;
+  if (!validContainerSize(maxContainerSize)) throw new Error('Invalid host vault size limit.');
+  return maxContainerSize;
+}
+
 function checked(res) {
   if (!res?.ok) throw new Error(res?.error || 'Native host did not respond.');
   return res;
@@ -97,31 +135,35 @@ async function readLocal() {
   const bytes = raw == null ? null : base64ToBytes(raw);
   if (bytes && bytes.length !== CONTAINER_SIZE) throw new Error('Invalid browser vault. Refusing replacement.');
   return {mode: 'local', bytes, revision: bytes ? await revisionOf(bytes) : null, protocol: 0,
-    size:CONTAINER_SIZE, managedBackups:true};
+    size:CONTAINER_SIZE, managedBackups:true, maxContainerSize:CONTAINER_SIZE};
 }
 
 async function readDisk(first, request) {
   const protocol = 'revision' in first ? 2 : 1;
   const managedBackups = protocol === 2 && (request.cmd === 'backup_read' || first.managedBackups === true);
+  const externalBackups = managedBackups && first.externalBackups === true;
+  const maxContainerSize = sizeLimit({mode:'native', protocol, managedBackups, maxContainerSize:first.maxContainerSize});
   if (first.exists === false) {
     if (request.cmd === 'backup_read' || (protocol === 2 && first.revision !== null)) throw new Error(CONFLICT);
-    return {mode: 'native', bytes: null, revision: null, protocol, size:CONTAINER_SIZE, managedBackups};
+    return {mode: 'native', bytes: null, revision: null, protocol, size:CONTAINER_SIZE, managedBackups, maxContainerSize, externalBackups};
   }
   const size = first.totalSize;
-  if (!validContainerSize(size) || (!managedBackups && size !== CONTAINER_SIZE) ||
+  if (!validContainerSize(size) || size > maxContainerSize ||
       (request.cmd === 'backup_read' && protocol !== 2)) throw new Error('Unsupported or invalid vault size or protocol.');
   const bytes = new Uint8Array(size);
-  for (let offset = 0; offset < size; offset += NATIVE_CHUNK_SIZE) {
-    const part = offset === 0 ? first : checked(await sendNative({...request, offset}));
-    if (!part.exists || part.offset !== offset || part.totalSize !== size ||
-        part.revision !== first.revision || !part.data) throw new Error(CONFLICT);
-    const chunk = base64ToBytes(part.data);
-    if (chunk.length !== NATIVE_CHUNK_SIZE) throw new Error('Incomplete vault read.');
-    bytes.set(chunk, offset);
-  }
+  await transfer(maxContainerSize, async send => {
+    for (let offset = 0; offset < size; offset += NATIVE_CHUNK_SIZE) {
+      const part = offset === 0 ? first : checked(await send({...request, offset}));
+      if (!part.exists || part.offset !== offset || part.totalSize !== size ||
+          part.revision !== first.revision || typeof part.data !== 'string') throw new Error(CONFLICT);
+      const chunk = base64ToBytes(part.data);
+      if (chunk.length !== NATIVE_CHUNK_SIZE) throw new Error('Incomplete vault read.');
+      bytes.set(chunk, offset);
+    }
+  });
   const revision = await revisionOf(bytes);
   if (protocol === 2 && revision !== first.revision) throw new Error(CONFLICT);
-  return {mode: 'native', bytes, revision, protocol, size, managedBackups};
+  return {mode: 'native', bytes, revision, protocol, size, managedBackups, maxContainerSize, externalBackups};
 }
 
 // A v1 ping deletes in-progress files. Probe with a read instead, including on upgrade.
@@ -163,10 +205,10 @@ export async function loadContainer(expected = null) {
 }
 
 export async function getStorageStatus() {
-  const {mode, revision, protocol, size, managedBackups} = await loadContainer();
+  const {mode, revision, protocol, size, managedBackups, maxContainerSize} = await loadContainer();
   const native = mode === 'native';
   return {
-    mode, revision, protocol, size, managedBackups, exists: revision !== null,
+    mode, revision, protocol, size, managedBackups, maxContainerSize, exists: revision !== null,
     vaultPath: native ? 'Local disk · vault.bin' : 'Browser Storage',
     platform: native ? 'native' : 'browser',
     warning: protocol === 1 ? 'Legacy host: use one browser at a time until the host is updated.' : null,
@@ -176,8 +218,8 @@ export async function getStorageStatus() {
 export async function saveContainer(bytes, {base, shredPrevious = false, deviceKeyAction = null,
   transactionId = newTransactionId(), requireNative = false} = {}) {
   const size = bytes?.length;
-  if (!base || !validContainerSize(size) || (size !== CONTAINER_SIZE &&
-      (base.mode !== 'native' || base.protocol !== 2 || !base.managedBackups))) {
+  const maxContainerSize = base && sizeLimit(base);
+  if (!base || !validContainerSize(size) || size > maxContainerSize) {
     throw new Error('Missing vault snapshot or invalid size.');
   }
   const {mode, protocol, revision: expectedRevision, managedBackups} = base;
@@ -203,13 +245,15 @@ export async function saveContainer(bytes, {base, shredPrevious = false, deviceK
     if (protocol === 1) await loadContainer(base);
     const tx = protocol === 2 ? {transactionId} : {};
     try {
-      for (let offset = 0; offset < size; offset += NATIVE_CHUNK_SIZE) {
-        checked(await sendNative({cmd: 'write_chunk', ...tx, offset, totalSize:size,
-          data: bytesToBase64(bytes.subarray(offset, offset + NATIVE_CHUNK_SIZE))}));
-      }
-      const result = checked(await sendNative({cmd: 'write_commit', ...tx, expectedRevision, totalSize:size,
-        shredFirst: shredPrevious, deviceKeyAction}));
-      if (protocol === 2 && result.revision !== revision) throw new Error(CONFLICT);
+      await transfer(maxContainerSize, async send => {
+        for (let offset = 0; offset < size; offset += NATIVE_CHUNK_SIZE) {
+          checked(await send({cmd: 'write_chunk', ...tx, offset, totalSize:size,
+            data: bytesToBase64(bytes.subarray(offset, offset + NATIVE_CHUNK_SIZE))}));
+        }
+        const result = checked(await send({cmd: 'write_commit', ...tx, expectedRevision, totalSize:size,
+          shredFirst: shredPrevious, deviceKeyAction}));
+        if (protocol === 2 && result.revision !== revision) throw new Error(CONFLICT);
+      });
     } catch (error) {
       if (protocol === 2) await sendNative({cmd:'write_abort', ...tx}).catch(() => {});
       throw error;
@@ -219,7 +263,7 @@ export async function saveContainer(bytes, {base, shredPrevious = false, deviceK
   } else {
     throw new Error('Unknown storage backend.');
   }
-  return {mode, protocol, revision, size, managedBackups};
+  return {mode, protocol, revision, size, managedBackups, maxContainerSize, externalBackups:!!base.externalBackups};
 }
 
 async function backupBackend(base) {
@@ -251,6 +295,7 @@ export async function createBackup(base, kind, protectId) {
   if (!item.valid || item.kind !== kind || (kind !== 'daily' && item.revision !== base.revision)) {
     throw new Error('Backup verification failed.');
   }
+  if (typeof response.externalWarning === 'string') item.externalWarning = response.externalWarning;
   return item;
 }
 

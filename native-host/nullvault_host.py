@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Falsefloor Cross-Platform Native Messaging Host (Windows / macOS / Linux)
-Stores a 2, 4 or 8 MiB encrypted container directly on disk, shared between
+Stores a 2–64 MiB encrypted container directly on disk, shared between
 Firefox and Chrome/Edge/Brave, with 3-pass cryptographic shredding, symlink
 protection, and tamper-resistant failed-attempt tracking.
 
@@ -25,6 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import nullvault_backups as backups  # noqa: E402
+import nullvault_external as external  # noqa: E402
 import nullvault_txn as txn  # noqa: E402
 from nullvault_txn import CONTAINER_SIZES, MAX_CHUNK_BYTES, open_secure  # noqa: E402
 
@@ -363,10 +364,9 @@ def shred_file_in_place(path):
         with os.fdopen(fd, "r+b") as f:
             for pattern in ("rand", "zero", "rand"):
                 f.seek(0)
-                if pattern == "zero":
-                    f.write(b"\x00" * size)
-                else:
-                    f.write(os.urandom(size))
+                for offset in range(0, size, MAX_CHUNK_BYTES):
+                    length = min(MAX_CHUNK_BYTES, size - offset)
+                    f.write(bytes(length) if pattern == "zero" else os.urandom(length))
                 f.flush()
                 os.fsync(f.fileno())
     except OSError:
@@ -476,13 +476,30 @@ def handle_request(req):
             "vaultPath": vault_path,
             "platform": platform.system(),
             "exists": rev is not None,
+            "externalBackups": True,
             "revision": rev,
             "containerSize": size,
+            "maxContainerSize": max(CONTAINER_SIZES),
             "managedBackups": True,
             "chunkSize": MAX_CHUNK_BYTES,
         }
 
     vault_dir = get_vault_dir()
+    if cmd in ("external_status", "external_choose", "external_disable"):
+        if req.keys() != {"cmd"}:
+            return {"ok": False, "error": "Invalid backup request"}
+        try:
+            # Do not keep another browser waiting on the vault lock during UI.
+            selected = external.pick_folder() if cmd == "external_choose" else None
+            with txn.locked_vault_dir(vault_dir):
+                if selected:
+                    external.choose(vault_dir, selected)
+                elif cmd == "external_disable":
+                    external.disable(vault_dir)
+                return external.status(vault_dir)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return {**external.status(vault_dir), "warning": external.WARNING}
+
     with txn.locked_vault_dir(vault_dir):
         vault_path = get_vault_path()
         _finish_pending(vault_dir, vault_path)
@@ -542,7 +559,11 @@ def _handle_locked(req, vault_dir, vault_path):
     if cmd == "backup_create":
         item = backups.create(vault_dir, vault_path, req.get("kind"), req.get("expectedRevision"),
                               _key_digest(device_key_path), shred_file_in_place, req.get("protectId"))
-        return {"ok": True, "item": item}
+        result = {"ok": True, "item": item}
+        warning = external.mirror(vault_dir, item)
+        if warning:
+            result["externalWarning"] = warning
+        return result
 
     if cmd == "backup_policy":
         backups.set_policy(vault_dir, req.get("purgeOnPanic"))
@@ -566,13 +587,16 @@ def _handle_locked(req, vault_dir, vault_path):
                 rev, size, chunk = txn.read_container(vault_path, offset, length)
             except FileNotFoundError:
                 return {"ok": True, "exists": False, "data": None, "revision": None,
-                        "managedBackups": True, "totalSize": CONTAINER_SIZE}
+                        "managedBackups": True, "externalBackups": True, "totalSize": CONTAINER_SIZE,
+                        "maxContainerSize": max(CONTAINER_SIZES)}
         return {
             "ok": True,
             "exists": True,
             "offset": offset,
             "totalSize": size,
+            "maxContainerSize": max(CONTAINER_SIZES),
             "managedBackups": True,
+            "externalBackups": True,
             "data": base64.b64encode(chunk).decode("ascii"),
             "revision": rev,
         }
@@ -677,6 +701,7 @@ def _handle_locked(req, vault_dir, vault_path):
         current = compute_revision(vault_path)
         if "expectedRevision" not in req or req["expectedRevision"] != current:
             return {"ok": False, "error": "Stale revision", "revision": current}
+        external.disable(vault_dir)
         backups.purge(vault_dir, shred_file_in_place, reset=True)
         shred_and_remove(vault_path)
         if os.path.lexists(vault_path):
@@ -709,7 +734,13 @@ def _handle_locked(req, vault_dir, vault_path):
             "available": bool(res.get("available")),
             "enrolled": bool(res.get("enrolled")),
             "label": res.get("label") or "Touch ID",
+            "entryVerification": res.get("entryVerification") is True,
         }
+
+    if cmd == "bio_verify_entry":
+        res = run_touchid(["verify-entry"], timeout=60)
+        verified = res.get("ok") is True and res.get("verified") is True
+        return {"ok": verified, "verified": verified}
 
     if cmd == "bio_enroll":
         secret = req.get("secret")

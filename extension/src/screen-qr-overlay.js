@@ -2,7 +2,7 @@
 // Injected on-demand ONLY when the user clicks "Scan QR" — runs inside a closed Shadow DOM
 // so webpage CSS cannot affect it and webpage JS cannot read the generated 2FA code.
 
-(function () {
+(async function () {
   const HOST_ID = 'nullvault-qr-overlay-host';
   const existing = document.getElementById(HOST_ID);
   if (existing) {
@@ -251,6 +251,7 @@
     .res-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   `;
 
+  const msg = globalThis.__ffOverlayMessages ? await globalThis.__ffOverlayMessages(sendMsg) : (text) => text;
   const root = document.createElement('div');
   root.className = 'backdrop';
 
@@ -259,11 +260,11 @@
   const dot = document.createElement('span');
   dot.className = 'dot';
   const pillMsg = document.createElement('span');
-  pillMsg.textContent = 'Drag the square over the QR code on screen';
+  pillMsg.textContent = msg('Drag the square over the QR code on screen');
   const closeTop = document.createElement('button');
   closeTop.type = 'button';
   closeTop.className = 'close-x';
-  closeTop.textContent = 'Esc • Close';
+  closeTop.textContent = msg('Esc • Close');
   topPill.append(dot, pillMsg, closeTop);
 
   const box = document.createElement('div');
@@ -291,18 +292,18 @@
   beam.className = 'beam';
   const resizeHandle = document.createElement('div');
   resizeHandle.className = 'resize-handle';
-  resizeHandle.title = 'Resize square';
+  resizeHandle.title = msg('Resize square');
 
   const boxBar = document.createElement('div');
   boxBar.className = 'box-bar';
   const btnScan = document.createElement('button');
   btnScan.type = 'button';
   btnScan.className = 'btn btn-primary';
-  btnScan.textContent = 'Scan QR';
+  btnScan.textContent = msg('Scan QR');
   const btnCancel = document.createElement('button');
   btnCancel.type = 'button';
   btnCancel.className = 'btn btn-ghost';
-  btnCancel.textContent = 'Cancel';
+  btnCancel.textContent = msg('Cancel');
   boxBar.append(btnScan, btnCancel);
 
   box.append(beam, resizeHandle, boxBar);
@@ -482,7 +483,7 @@
     if (isScanning) return;
     isScanning = true;
     box.classList.add('scanning');
-    btnScan.textContent = 'Scanning...';
+    btnScan.textContent = msg('Scanning...');
 
     // Hide overlay for 2 frames so the screenshot captures the raw unobstructed QR code
     host.style.visibility = 'hidden';
@@ -505,12 +506,14 @@
     } finally {
       host.style.visibility = 'visible';
       box.classList.remove('scanning');
-      btnScan.textContent = 'Scan QR';
+      btnScan.textContent = msg('Scan QR');
       isScanning = false;
     }
 
     if (!res || !res.ok) {
-      showErr(res?.error || 'No 2FA QR code found inside the square. Align it directly over the QR code.');
+      showErr(res?.error
+        ? msg(res.error, msg('Screen QR scan error.'))
+        : msg('No 2FA QR code found inside the square. Align it directly over the QR code.'));
       return;
     }
 
@@ -530,11 +533,12 @@
     head.className = 'res-head';
     const badge = document.createElement('span');
     badge.className = 'res-badge';
-    badge.textContent = '✓ Falsefloor 2FA Saved';
+    badge.textContent = msg('✓ Falsefloor 2FA Saved');
     const xBtn = document.createElement('button');
     xBtn.type = 'button';
     xBtn.className = 'close-x';
     xBtn.textContent = '✕';
+    xBtn.title = msg('Close');
     xBtn.addEventListener('click', cleanup);
     head.append(badge, xBtn);
 
@@ -591,20 +595,20 @@
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn btn-primary';
-    copyBtn.textContent = 'Copy code';
+    copyBtn.textContent = msg('Copy code');
     copyBtn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(latestRawCode);
-        copyBtn.textContent = '✓ Copied';
-        setTimeout(() => (copyBtn.textContent = 'Copy code'), 1500);
+        copyBtn.textContent = msg('✓ Copied');
+        setTimeout(() => (copyBtn.textContent = msg('Copy code')), 1500);
       } catch {
-        copyBtn.textContent = 'Copy failed';
+        copyBtn.textContent = msg('Copy failed');
       }
     });
     const doneBtn = document.createElement('button');
     doneBtn.type = 'button';
     doneBtn.className = 'btn btn-ghost';
-    doneBtn.textContent = 'Close';
+    doneBtn.textContent = msg('Close');
     doneBtn.addEventListener('click', cleanup);
     actions.append(copyBtn, doneBtn);
 
