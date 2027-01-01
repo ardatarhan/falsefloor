@@ -24,7 +24,8 @@ const memory = () => {
   };
 };
 let disk, protocol, fail, onMessage, onStartup, bookmark, staged, pendingKey;
-let cookies = [], history = [], removed = [], tabs = [];
+let cookies = [], history = [], removed = [], tabs = [], scriptCalls = [], queryGate = null, onQueryGate = null;
+const tabEvents = {updated:[], activated:[], removed:[]};
 function native(request) {
   const {cmd, transactionId, expectedRevision, offset, length} = request;
   if (fail === 'offline') throw Error('No such native application');
@@ -53,11 +54,25 @@ function native(request) {
     default: return {ok:true};
   }
 }
+const accessLevels = [];
+const sessionStorage = memory();
+sessionStorage.setAccessLevel = async options => accessLevels.push(options?.accessLevel ?? options);
 const browser = globalThis.browser = {
-  storage:{local:memory(),session:memory()},
+  storage:{local:memory(),session:sessionStorage},
   runtime:{id:'test', onMessage:{addListener:fn=>onMessage=fn},onStartup:{addListener:fn=>onStartup=fn},sendNativeMessage:async (...args)=>{assert.equal(args.length,2);return native(args[1]);}},
   action:{setBadgeText(){},setBadgeBackgroundColor(){}},alarms:{clear:async()=>{},create(){}},
-  tabs:{query:async()=>tabs,get:async id=>tabs.find(t=>t.id===id),remove:async id=>{tabs=tabs.filter(t=>t.id!==id);}},
+  tabs:{
+    query:async()=>{
+      if(queryGate){const gate=queryGate;queryGate=null;const started=onQueryGate;onQueryGate=null;started?.();await gate;}
+      return tabs;
+    },
+    get:async id=>tabs.find(t=>t.id===id),
+    remove:async id=>{tabs=tabs.filter(t=>t.id!==id);},
+    onUpdated:{addListener:fn=>tabEvents.updated.push(fn)},
+    onActivated:{addListener:fn=>tabEvents.activated.push(fn)},
+    onRemoved:{addListener:fn=>tabEvents.removed.push(fn)},
+  },
+  scripting:{executeScript:async options=>{scriptCalls.push(options);return [];}},
   windows:{create:async opts=>{const tab={incognito:opts.incognito,id:9,url:opts.url};tabs.push(tab);return {incognito:opts.incognito,tabs:[tab]};}},
   extension:{isAllowedIncognitoAccess:async()=>true},
   cookies:{getAll:async()=>structuredClone(cookies),get:async d=>cookies.find(c=>c.name===d.name),remove:async d=>{removed.push(d.name); cookies=cookies.filter(c=>c.name!==d.name);return d;},set:async d=>{cookies.push(d);return d;}},
@@ -69,9 +84,27 @@ browser.runtime.getURL = path => 'moz-extension://test/' + path;
 const storage = await import('../extension/src/storage.js');
 await import('../extension/src/background.js');
 const send = msg => new Promise(resolve=>onMessage(structuredClone(msg),{id:'test'},r=>resolve(structuredClone(r))));
+const sendFrom = (msg, sender) => new Promise(resolve=>onMessage(structuredClone(msg),sender,r=>resolve(structuredClone(r))));
 function reset(v=2) {
-  protocol=v; disk=null; fail=null; browser.storage.local=memory();browser.storage.session=memory(); removed=[];cookies=[];history=[];tabs=[];
+  protocol=v; disk=null; fail=null; browser.storage.local=memory();browser.storage.session=memory(); removed=[];cookies=[];history=[];tabs=[];scriptCalls=[];queryGate=null;onQueryGate=null;
 }
+test('persisted session keeps only an explicit allowlist and restricts storage access', async () => {
+  const {serializeSessionForRam, SESSION_RAM_FIELDS} = await import('../extension/src/session-ram.js');
+  const session = {
+    unlocked:true, slot:'real', password:'test-master', deviceSecretB64:null,
+    base:{mode:'local',revision:'r1',size:size}, data:{passwords:[{id:'p',password:'secret'}], history:['h'], cookies:['c'],
+      favicons:{}, settings:{autoLockMinutes:30}, activity:[]},
+    ephemeralDecoy:false, browserPid:0, lastActivityAt:1, lastHeartbeatAt:2, ghostTabs:{},
+    managerRevision:'r1', futureSecret:'do-not-persist',
+  };
+  const ram = serializeSessionForRam(session);
+  assert.equal(ram.futureSecret, undefined);
+  assert.equal(ram.data, null);
+  assert.deepEqual(Object.keys(ram).sort(), [...new Set([...SESSION_RAM_FIELDS,'data','pending'])].sort());
+  assert.deepEqual(Object.keys(ram.pending).sort(), ['activity','cookies','favicons','history','settings']);
+  assert.equal(ram.pending.cookies[0], 'c');
+  assert.ok(accessLevels.includes('TRUSTED_CONTEXTS'), 'storage.session must be restricted to trusted contexts');
+});
 test('language requests work while storage is offline and still enforce the extension sender', async () => {
   reset();
   fail = 'offline';
@@ -81,6 +114,13 @@ test('language requests work while storage is offline and still enforce the exte
   const other = await new Promise(resolve => onMessage(request, {id:'other'}, resolve));
   assert.equal(other.ok, false);
   assert.equal(other.language, undefined);
+  const overlay = await send({type:'GET_OVERLAY_MESSAGES'});
+  assert.equal(overlay.ok, true);
+  assert.equal(overlay.language, 'tr');
+  assert.equal(overlay.messages.Save, 'Kaydet');
+  const otherOverlay = await new Promise(resolve => onMessage({type:'GET_OVERLAY_MESSAGES'}, {id:'other'}, resolve));
+  assert.equal(otherOverlay.ok, false);
+  assert.equal(otherOverlay.messages, undefined);
 });
 test('v1 and v2 round trips; changed bytes cannot overwrite a newer session',async()=>{
   for(const v of [1,2]) {
@@ -176,4 +216,65 @@ test('protected records require fresh verification; other edits preserve the sec
   fail=null;
   await send({type:'LOCK'});
   assert.equal((await manage(read)).ok,false);
+});
+test('overlay reads answer while a vault write is queued and private tabs stay excluded', async () => {
+  reset();
+  const setup={type:'SETUP_VAULT',mode:'native',expectedRevision:null,realPassword:'test-master',decoyPassword:'test-secondary'};
+  assert.equal((await send(setup)).ok,true);
+  const entry={id:'p1',title:'Example',username:'alice',password:'secret',url:'https://example.org/'};
+  assert.equal((await send({type:'SAVE_DATA',field:'passwords',before:[],value:[entry]})).ok,true);
+  tabs=[{id:11,url:entry.url,incognito:false}];
+  let releaseGate;
+  const gate=new Promise(resolve=>{releaseGate=resolve;});
+  queryGate=gate;
+  const started=new Promise(resolve=>{onQueryGate=resolve;});
+  const slow=send({type:'GET_STATUS'});
+  await started;
+  let timer;
+  try {
+    const tabSender={id:'test',tab:{id:11,url:entry.url,incognito:false}};
+    const fast=await Promise.race([
+      sendFrom({type:'GET_MATCHING_LOGINS_FOR_TAB'},tabSender),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('overlay read waited behind queued write')),1000);}),
+    ]);
+    clearTimeout(timer);
+    assert.equal(fast.ok,true);
+    assert.equal(fast.entries.length,1);
+    assert.equal(fast.entries[0].title,'Example');
+    const privateTab=await sendFrom({type:'GET_MATCHING_LOGINS_FOR_TAB'},{id:'test',tab:{id:11,url:entry.url,incognito:true}});
+    assert.equal(privateTab.ok,false);
+  } finally {
+    clearTimeout(timer);
+    releaseGate();
+    await slow;
+  }
+  await send({type:'LOCK'});
+});
+test('overlay injection is deduplicated per tab and URL and rearmed on navigation', async () => {
+  reset();
+  const setup={type:'SETUP_VAULT',mode:'native',expectedRevision:null,realPassword:'test-master',decoyPassword:'test-secondary'};
+  assert.equal((await send(setup)).ok,true);
+  const entry={id:'p1',title:'Example',username:'alice',password:'secret',url:'https://dedupe.example/'};
+  assert.equal((await send({type:'SAVE_DATA',field:'passwords',before:[],value:[entry]})).ok,true);
+  tabs=[{id:21,url:entry.url,incognito:false}];
+  scriptCalls=[];
+  const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
+  const activate=()=>tabEvents.activated[0]({tabId:21});
+  await activate();
+  assert.equal(scriptCalls.length,3);
+  await activate();
+  assert.equal(scriptCalls.length,3);
+  tabs[0].url='https://other.example/';
+  await activate();
+  assert.equal(scriptCalls.length,6);
+  await tabEvents.updated[0](21,{status:'loading'},structuredClone(tabs[0]));
+  await flush();
+  assert.equal(scriptCalls.length,8);
+  await tabEvents.updated[0](21,{status:'complete'},structuredClone(tabs[0]));
+  await flush();
+  assert.equal(scriptCalls.length,11);
+  await tabEvents.updated[0](21,{status:'complete'},structuredClone(tabs[0]));
+  await flush();
+  assert.equal(scriptCalls.length,11);
+  await send({type:'LOCK'});
 });

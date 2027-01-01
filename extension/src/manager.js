@@ -2,7 +2,7 @@ import { api } from './storage.js';
 import { icon } from './manager-art.js';
 import { initLanguage, translator } from './i18n.js';
 import { translateError } from './errors.js';
-import staticMessages from './popup-static-messages.js';
+import messages from './messages.js';
 import { render as home } from './manager-home.js';
 import { render as library, libraryLinks } from './manager-library.js';
 import { render as security } from './manager-security.js';
@@ -10,27 +10,7 @@ import { render as generator } from './manager-generator.js';
 import { render as backups } from './manager-backups.js';
 import { renderTrash, renderActivity } from './manager-archive.js';
 
-const t = translator({...staticMessages,
-  'Vault manager': ['Kasa yöneticisi','Tresorverwaltung','Gestion du coffre','Gestor de bóveda','Управление хранилищем'],
-  'Overview': ['Genel bakış','Übersicht','Vue d’ensemble','Resumen','Обзор'],
-  'Library': ['Kütüphane','Bibliothek','Bibliothèque','Biblioteca','Библиотека'],
-  'Generator': ['Üreteç','Generator','Générateur','Generador','Генератор'],
-  'Trash': ['Çöp kutusu','Papierkorb','Corbeille','Papelera','Корзина'],
-  'Activity': ['Etkinlik','Aktivität','Activité','Actividad','Действия'],
-  'Search': ['Ara','Suchen','Rechercher','Buscar','Поиск'],
-  'New item': ['Yeni kayıt','Neuer Eintrag','Nouvel élément','Nuevo elemento','Новая запись'],
-  'Keyboard shortcuts': ['Klavye kısayolları','Tastenkürzel','Raccourcis clavier','Atajos de teclado','Сочетания клавиш'],
-  'Close dialog or return to overview': ['Pencereyi kapat veya genel bakışa dön','Dialog schließen oder zur Übersicht zurückkehren','Fermer la fenêtre ou revenir à la vue d’ensemble','Cerrar el diálogo o volver al resumen','Закрыть окно или вернуться к обзору'],
-  'Cancel': ['İptal','Abbrechen','Annuler','Cancelar','Отмена'],
-  'Close': ['Kapat','Schließen','Fermer','Cerrar','Закрыть'],
-  'Unlock vault': ['Kasa kilidini aç','Tresor entsperren','Déverrouiller le coffre','Desbloquear bóveda','Разблокировать хранилище'],
-  'Try again': ['Tekrar dene','Erneut versuchen','Réessayer','Reintentar','Повторить'],
-  'Could not reach the vault.': ['Kasaya erişilemedi.','Tresor nicht erreichbar.','Coffre inaccessible.','No se pudo acceder a la bóveda.','Хранилище недоступно.'],
-  'Could not copy.': ['Kopyalanamadı.','Kopieren fehlgeschlagen.','Échec de la copie.','No se pudo copiar.','Не удалось скопировать.'],
-  'Copied. Keep this tab open for {n}s for clipboard cleanup.': ['Kopyalandı. Panonun temizlenmesi için sekmeyi {n} sn açık tutun.','Kopiert. Tab zum Leeren der Zwischenablage {n} s geöffnet lassen.','Copié. Laissez cet onglet ouvert {n} s pour vider le presse-papiers.','Copiado. Mantén esta pestaña abierta {n} s para borrar el portapapeles.','Скопировано. Оставьте вкладку открытой на {n} с для очистки буфера обмена.'],
-  'Clear your clipboard manually.': ['Panoyu elle temizleyin.','Zwischenablage manuell leeren.','Videz le presse-papiers manuellement.','Borra el portapapeles manualmente.','Очистите буфер обмена вручную.'],
-  'Vault changed. Close the editor to refresh.': ['Kasa değişti. Yenilemek için düzenleyiciyi kapatın.','Tresor geändert. Zum Aktualisieren Editor schließen.','Le coffre a changé. Fermez l’éditeur pour actualiser.','La bóveda cambió. Cierra el editor para actualizar.','Хранилище изменилось. Закройте редактор для обновления.'],
-});
+const t = translator(messages);
 await initLanguage();
 const pages = {
   library: [t('Library'), library, 'layers'],

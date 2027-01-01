@@ -58,10 +58,13 @@ import {
 } from './autolock.js';
 import { closePrivateTab, isGhostTab, openPrivateTab } from './ghost.js';
 import { removeSavedCookies, removeSavedHistory } from './cleanup.js';
-import { readLanguage } from './i18n.js';
+import { readLanguage, translatorFor } from './i18n.js';
+import { serializeSessionForRam } from './session-ram.js';
+import messages, { overlayKeys } from './messages.js';
 import { managerRequest, popupData, popupPasswords } from './manager-service.js';
 import { preparePatch } from './records.js';
 import { registerTransfers } from './vault-transfer.js';
+import { createMessageDispatcher } from './message-router.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
 const SYNC_ALARM = 'nullvault_live_sync';
@@ -116,6 +119,7 @@ let isRestoringHistory = false;
 let isSuppressingCookieEvents = false;
 const recentScannedTotpIds = new Set();
 const pendingLoginByTab = new Map();
+const injectedOverlays = new Map(); // tabId -> {url, kinds:Set}
 const PENDING_LOGIN_TTL_MS = 90000;
 const USER_ACTIVITY_MESSAGES = new Set([
   'GET_STATUS',
@@ -154,17 +158,34 @@ const USER_ACTIVITY_MESSAGES = new Set([
   'BURN_GHOST_TAB',
   'BURN_ALL_GHOST_TABS',
 ]);
+// Pure overlay reads never derive edits, so they must not wait behind a slow
+// vault write. They still run the normal hydration, lock and origin checks.
+const FAST_OVERLAY_MESSAGES = new Set([
+  'GET_MATCHING_LOGINS_FOR_TAB',
+  'GET_LOGIN_SECRET_FOR_TAB',
+  'GET_PENDING_LOGIN_FOR_TAB',
+  'WEBAUTHN_PREFLIGHT',
+  'GET_MATCHING_TOTP_FOR_TAB',
+  'GET_TOTP_CODE',
+]);
+
+async function restrictSessionStorage() {
+  if (!api.storage?.session || typeof api.storage.session.setAccessLevel !== 'function') return;
+  try {
+    // Chrome expects an object; Firefox does not implement setAccessLevel and its
+    // storage.session is already restricted to extension pages.
+    await api.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  } catch {
+    // Older browsers without setAccessLevel already deny content scripts by default.
+  }
+}
+restrictSessionStorage();
 
 async function saveSessionToRam() {
   if (!api.storage || !api.storage.session) return;
   try {
     if (session.unlocked) {
-      // storage.session is quota-limited. Reload committed records by exact
-      // revision on worker restart, keeping only unsaved browser changes here.
-      const {history, cookies, favicons, settings, activity} = session.data;
-      await api.storage.session.set({[SESSION_RAM_KEY]: {
-        ...session, data:null, pending:{history,cookies,favicons,settings,activity},
-      }});
+      await api.storage.session.set({[SESSION_RAM_KEY]: serializeSessionForRam(session)});
     } else {
       await api.storage.session.remove([SESSION_RAM_KEY]);
     }
@@ -223,6 +244,7 @@ async function clearSession() {
   clearKeyCache();
   recentScannedTotpIds.clear();
   pendingLoginByTab.clear();
+  injectedOverlays.clear();
   lastActivitySavedAt = 0;
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -1166,21 +1188,38 @@ function getMatchingTotpItemsForHost(host) {
   });
 }
 
-async function maybeInjectTotpWatcher(tab) {
+// One injection per tab + URL + overlay while a page stays loaded. Loading
+// events are untracked because the document is about to be replaced.
+async function injectOverlayOnce(tab, kind, scripts, remember = true) {
+  if (!api.scripting || typeof api.scripting.executeScript !== 'function') return;
+  const tabId = tab?.id;
+  const url = tab?.url;
+  if (!tabId || !url) return;
+  const previous = injectedOverlays.get(tabId);
+  if (previous?.url === url && previous.kinds.has(kind)) return;
+  try {
+    for (const options of scripts) {
+      await api.scripting.executeScript({target:{tabId}, ...options});
+    }
+    if (!remember) return;
+    const current = injectedOverlays.get(tabId);
+    if (current?.url === url) current.kinds.add(kind);
+    else injectedOverlays.set(tabId, {url, kinds:new Set([kind])});
+  } catch {
+    // Ignore restricted pages (about:, chrome:, addons.mozilla.org, etc.)
+  }
+}
+
+async function maybeInjectTotpWatcher(tab, { remember = true } = {}) {
   if (!session.unlocked || !session.data) return;
   if (session.data?.settings?.autoTotpPromptEnabled === false) return;
   if (!tab?.id || !tab.url || !api.scripting || typeof api.scripting.executeScript !== 'function') return;
   const host = extractTabHost(tab.url);
   if (!host) return;
   if (getMatchingTotpItemsForHost(host).length === 0) return;
-  try {
-    await api.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['/src/overlay-messages.js', '/src/totp-autofill-overlay.js'],
-    });
-  } catch {
-    // Ignore restricted pages (about:, chrome:, addons.mozilla.org, etc.)
-  }
+  await injectOverlayOnce(tab, 'totp', [{
+    files: ['/src/overlay-messages.js', '/src/totp-autofill-overlay.js'],
+  }], remember);
 }
 
 function isSecureWebAuthnUrl(rawUrl) {
@@ -1193,24 +1232,14 @@ function isSecureWebAuthnUrl(rawUrl) {
   }
 }
 
-async function maybeInjectPasskeyInterceptor(tab) {
+async function maybeInjectPasskeyInterceptor(tab, { remember = true } = {}) {
   if (!session.unlocked || !session.data) return;
   if (session.data?.settings?.passkeyAutoInterceptEnabled === false) return;
   if (!tab?.id || !isSecureWebAuthnUrl(tab.url)) return;
-  if (!api.scripting || typeof api.scripting.executeScript !== 'function') return;
-  try {
-    await api.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['/src/overlay-messages.js', '/src/passkey-bridge.js'],
-    });
-    await api.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['/src/passkey-page-hook.js'],
-      world: 'MAIN',
-    });
-  } catch {
-    // Ignore restricted pages or browsers without MAIN world injection
-  }
+  await injectOverlayOnce(tab, 'passkey', [
+    { files: ['/src/overlay-messages.js', '/src/passkey-bridge.js'] },
+    { files: ['/src/passkey-page-hook.js'], world: 'MAIN' },
+  ], remember);
 }
 
 function getRegistrableHostLabel(host) {
@@ -1245,19 +1274,13 @@ function getMatchingLoginsForHost(host) {
   });
 }
 
-async function maybeInjectLoginWatcher(tab) {
+async function maybeInjectLoginWatcher(tab, { remember = true } = {}) {
   if (!session.unlocked || !session.data) return;
   if (session.data?.settings?.autoLoginPromptEnabled === false) return;
   if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
-  if (!api.scripting || typeof api.scripting.executeScript !== 'function') return;
-  try {
-    await api.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['/src/overlay-messages.js', '/src/login-autofill-overlay.js'],
-    });
-  } catch {
-    // Ignore restricted pages
-  }
+  await injectOverlayOnce(tab, 'login', [{
+    files: ['/src/overlay-messages.js', '/src/login-autofill-overlay.js'],
+  }], remember);
 }
 
 async function injectTotpWatcherInActiveTab() {
@@ -1280,18 +1303,20 @@ if (api.tabs && api.tabs.onUpdated) {
     if (!changeInfo?.favIconUrl && !changeInfo?.url && changeInfo?.status !== 'complete' && changeInfo?.status !== 'loading') return;
     await ensureSessionHydrated();
     if (tab?.incognito) return;
+    if (changeInfo?.status === 'loading' && tabId) injectedOverlays.delete(tabId);
     if (changeInfo?.favIconUrl || changeInfo?.status === 'complete') {
       if (storeFaviconForTab(tab)) {
         await saveSessionToRam();
         scheduleDebouncedPersist();
       }
     }
+    const remember = changeInfo?.status !== 'loading';
     if (changeInfo?.status === 'complete' || changeInfo?.url) {
-      maybeInjectTotpWatcher(tab).catch(() => {});
-      maybeInjectLoginWatcher(tab).catch(() => {});
+      maybeInjectTotpWatcher(tab, {remember}).catch(() => {});
+      maybeInjectLoginWatcher(tab, {remember}).catch(() => {});
     }
     if (changeInfo?.status === 'loading' || changeInfo?.status === 'complete') {
-      maybeInjectPasskeyInterceptor(tab).catch(() => {});
+      maybeInjectPasskeyInterceptor(tab, {remember}).catch(() => {});
     }
   });
 }
@@ -1324,6 +1349,7 @@ if (api.tabs && api.tabs.onActivated) {
 if (api.tabs && api.tabs.onRemoved) {
   api.tabs.onRemoved.addListener(async (tabId) => {
     pendingLoginByTab.delete(tabId);
+    injectedOverlays.delete(tabId);
     await ensureSessionHydrated();
     if (session.unlocked && isGhostTab(session.ghostTabs, tabId)) {
       await burnGhostTab(tabId, { closeTab: false }).catch(() => {});
@@ -1658,9 +1684,27 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     readLanguage(api).then(language => sendResponse({ok:true, language}));
     return true;
   }
+  if (msg?.type === 'GET_OVERLAY_MESSAGES') {
+    overlayMessages().then(sendResponse, () => sendResponse({ok:false}));
+    return true;
+  }
+  if (FAST_OVERLAY_MESSAGES.has(msg?.type)) {
+    handleMessage(msg, sender).then(sendResponse, err => sendResponse({ok:false, error:err?.message || String(err)})).catch(() => {});
+    return true;
+  }
   enqueue(msg, sender).then(sendResponse, err => sendResponse({ok:false, error:err?.message || String(err)})).catch(() => {});
   return true; // keep channel open for async response
 });
+
+async function overlayMessages() {
+  const language = await readLanguage(api);
+  const t = translatorFor(messages, language);
+  const translated = {};
+  for (const key of overlayKeys) {
+    if (Object.hasOwn(messages, key)) translated[key] = t(key);
+  }
+  return {ok:true, language, messages:translated};
+}
 
 async function performUnlock(password, prederivedDeviceSecretB64 = null, biometric = false) {
   if (!password) return { ok: false, error: 'Enter your password.' };
@@ -1849,6 +1893,105 @@ async function performUnlock(password, prederivedDeviceSecretB64 = null, biometr
   };
 }
 
+const messageContext = {
+  get session() { return session; },
+  set session(value) { session = value; },
+  get persistTimer() { return persistTimer; },
+  set persistTimer(value) { persistTimer = value; },
+  get persistChain() { return persistChain; },
+  set persistChain(value) { persistChain = value; },
+  get lockInFlight() { return lockInFlight; },
+  get backupWarning() { return backupWarning; },
+  set backupWarning(value) { backupWarning = value; },
+  get lockWarning() { return lockWarning; },
+  set lockWarning(value) { lockWarning = value; },
+  DEFAULT_AUTO_LOCK_MINUTES,
+  PENDING_LOGIN_TTL_MS,
+  SETTINGS_VERSION,
+  abortDeviceBind,
+  api,
+  armWatchdogForCurrentSession,
+  base64ToBytes,
+  burnAllGhostTabs,
+  burnGhostTab,
+  bytesToBase64,
+  canGrow,
+  captureCookiesIntoVault,
+  captureHistoryIntoVault,
+  clearBiometric,
+  clearKeyCache,
+  clearSession,
+  createBackup,
+  createContainer,
+  createDefaultDecoyVaultData,
+  createEmptyVaultData,
+  createWebAuthnCredential,
+  dailyBackup,
+  decodeQrFromTabScreenshot,
+  decryptSlot,
+  deriveDeviceSecret,
+  destination,
+  destroyAllContainers,
+  enrollBiometric,
+  exclusiveWrite,
+  extractTabHost,
+  flattenBookmarks,
+  generateId,
+  generateTotp,
+  getBiometricStatus,
+  getDeviceBindStatus,
+  getLiveBrowserStats,
+  getMatchingLoginsForHost,
+  getMatchingTotpItemsForHost,
+  getSessionDeviceSecretBytes,
+  getStorageStatus,
+  growVault,
+  hostsRelated,
+  isGhostTab,
+  isSecureWebAuthnUrl,
+  isValidRpIdForHost,
+  listBackups,
+  loadContainer,
+  loadMeta,
+  lockVaultSafely,
+  managerRequest,
+  measureCapacity,
+  noteKey,
+  openPrivateTab,
+  parseOtpAuthUri,
+  passkeyMatchesRpId,
+  passwordKey,
+  pendingLoginByTab,
+  performUnlock,
+  persistCurrentSession,
+  popupData,
+  popupPasswords,
+  prepareDeviceBind,
+  recentScannedTotpIds,
+  restoreCookieList,
+  restoreCookiesFromVault,
+  restoreHistoryFromVault,
+  restoreVault,
+  saveContainer,
+  saveMeta,
+  saveSessionToRam,
+  scanQrViaNative,
+  scheduleAutoLock,
+  setBackupPolicy,
+  signWebAuthnAssertion,
+  syncLiveBrowserState,
+  totpKey,
+  unlockWithBiometric,
+  unlockWithBiometricAndDevice,
+  updateBadge,
+  updateContainerSlot,
+  updateGhostBadgeForTab,
+  verifyBoth,
+  wipeBrowserTraces,
+};
+
+const dispatchMessage = createMessageDispatcher(messageContext);
+
 async function handleMessage(msg, sender = null, upload) {
   await ensureSessionHydrated();
   if (sender?.tab?.incognito && !sender.url?.startsWith(api.runtime.getURL(''))) {
@@ -1861,1250 +2004,5 @@ async function handleMessage(msg, sender = null, upload) {
   if (session.unlocked && USER_ACTIVITY_MESSAGES.has(msg.type)) {
     recordBrowserActivity();
   }
-  switch (msg.type) {
-    case 'MANAGER_GET':
-    case 'MANAGER_STATUS':
-    case 'MANAGER_READ':
-    case 'MANAGER_CHANGE':
-    case 'EXTERNAL_STATUS':
-    case 'EXTERNAL_CHOOSE':
-    case 'EXTERNAL_DISABLE':
-    case 'COMPARE_BACKUP': {
-      if (sender?.id !== api.runtime.id || sender.url?.split('#',1)[0] !== api.runtime.getURL('src/manager.html')) {
-        throw new Error('Unauthorized sender.');
-      }
-      if (session.unlocked) session.managerRevision ??= session.base.revision;
-      if (msg.type === 'MANAGER_STATUS') {
-        return {ok:true, unlocked:session.unlocked, revision:session.managerRevision};
-      }
-      const owner = session;
-      const check = () => {
-        if (session !== owner || !owner.unlocked || lockInFlight) throw new Error('Vault is locked.');
-      };
-      check();
-      if (msg.type === 'EXTERNAL_CHOOSE' || msg.type === 'EXTERNAL_DISABLE') {
-        await verifyBoth(owner, msg);
-        check();
-      }
-      return managerRequest(msg, owner, {check, persist:persistCurrentSession, deviceSecret:getSessionDeviceSecretBytes()});
-    }
-
-    case 'GET_STATUS': {
-      // Live-sync fresh cookies & history whenever popup opens so UI is always 100% up-to-date
-      if (session.unlocked && session.slot === 'real') {
-        await syncLiveBrowserState();
-      }
-      const storage = await getStorageStatus();
-      const [meta, biometrics, deviceBind, liveStats] = await Promise.all([
-        loadMeta(),
-        getBiometricStatus(),
-        getDeviceBindStatus(),
-        session.unlocked ? getLiveBrowserStats() : Promise.resolve({ browserCookies: 0, browserHistory: 0 }),
-      ]);
-      return {
-        ok: true,
-        initialized: storage.exists,
-        warning: lockWarning || backupWarning || storage.warning,
-        unlocked: session.unlocked,
-        storage,
-        biometrics,
-        deviceBind,
-        liveStats,
-        // Never expose slot name to prevent accidental leaks; popup treats real & decoy identically
-        data: session.unlocked ? popupData(session.data) : null,
-        failedAttempts: meta.failedAttempts,
-        maxFailedAttempts: meta.maxFailedAttempts,
-      };
-    }
-
-    case 'GET_CAPACITY': {
-      if (!session.unlocked) throw new Error('Vault is locked.');
-      const {base, data} = session;
-      const stats = await measureCapacity(data, base.size / 2);
-      return {ok:true, ...stats, size:base.size, maxContainerSize:base.maxContainerSize,
-        managedBackups:base.managedBackups, canGrow:canGrow(base)};
-    }
-
-    case 'GET_BACKUPS': {
-      const base = session.unlocked ? session.base : await getStorageStatus();
-      if (!base.managedBackups) throw new Error('Managed backups require a newer native host.');
-      return {ok:true, ...await listBackups(base), warning:backupWarning};
-    }
-
-    case 'CREATE_BACKUP':
-    case 'SET_BACKUP_POLICY': {
-      if (!session.unlocked || !session.base.managedBackups) {
-        throw new Error('Backup management is unavailable in this session.');
-      }
-      return exclusiveWrite(async () => {
-        if (msg.type === 'CREATE_BACKUP') {
-          const item = await createBackup(session.base, 'manual');
-          return {ok:true, item, warning:item.externalWarning};
-        }
-        if (typeof msg.purgeOnPanic !== 'boolean') throw new Error('Select a backup policy.');
-        const {base} = await verifyBoth(session, msg);
-        await setBackupPolicy(base, msg.purgeOnPanic);
-        return {ok:true};
-      });
-    }
-
-    case 'GROW_VAULT':
-      return exclusiveWrite(() => growVault(msg));
-
-    case 'SETUP_VAULT': {
-      const { realPassword, decoyPassword, maxFailedAttempts, panicWipeBrowserData } = msg;
-      if (!realPassword || realPassword.length < 4) {
-        return { ok: false, error: 'Master password must be at least 4 characters.' };
-      }
-      if (!decoyPassword || decoyPassword.length < 4) {
-        return { ok: false, error: 'Secondary password must be at least 4 characters.' };
-      }
-      if (realPassword === decoyPassword) {
-        return { ok: false, error: 'Master and secondary passwords must be different.' };
-      }
-
-      const maxAttempts = Math.max(2, Math.min(10, Number(maxFailedAttempts) || 3));
-      const realData = createEmptyVaultData({
-        settings: {
-          settingsVersion: SETTINGS_VERSION,
-          autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES,
-          lockOnSleepEnabled: true,
-          clipboardClearSeconds: 20,
-          historyShieldEnabled: false,
-          historyVaultEnabled: true,
-          cookieVaultEnabled: true,
-          panicWipeRealVault: true,
-          panicWipeBrowserData: Boolean(panicWipeBrowserData),
-          maxFailedAttempts: maxAttempts,
-        },
-      });
-      const decoyData = createDefaultDecoyVaultData();
-
-      await persistChain;
-      const target = await destination(msg);
-      if (target.bytes || session.unlocked || (await getDeviceBindStatus(target.mode)).enabled) {
-        throw new Error('An existing vault or device binding was found. Setup cancelled.');
-      }
-      const container = await createContainer(realPassword, realData, decoyPassword, decoyData);
-      const base = await saveContainer(container, {base:target});
-      await saveMeta({
-        failedAttempts: 0,
-        maxFailedAttempts: maxAttempts,
-        panicWipeRealVault: true,
-        panicWipeBrowserData: Boolean(panicWipeBrowserData),
-      });
-
-      const now = Date.now();
-      session = {
-        unlocked: true,
-        slot: 'real',
-        password: realPassword,
-        base,
-        deviceSecretB64: null,
-        data: realData,
-        ephemeralDecoy: false,
-        browserPid: 0,
-        lastActivityAt: now,
-        lastHeartbeatAt: now,
-        ghostTabs: {},
-      };
-      await saveSessionToRam();
-      lockWarning = null;
-      try {
-        await syncLiveBrowserState();
-        clearTimeout(persistTimer);
-        persistTimer = null;
-        await persistCurrentSession();
-      } catch (error) {
-        lockWarning = `Vault created, initial sync incomplete: ${error.message}`;
-      }
-      await dailyBackup(session.base);
-      await armWatchdogForCurrentSession();
-      scheduleAutoLock();
-      updateBadge();
-      return { ok: true, data: popupData(session.data), warning:lockWarning || backupWarning };
-    }
-
-    case 'UNLOCK': {
-      return performUnlock(msg.password, null);
-    }
-
-    case 'LOCK':
-      return lockVaultSafely();
-
-    case 'CHANGE_PASSWORD': {
-      if (!session.unlocked || !session.password) {
-        return { ok: false, error: 'Vault is locked.' };
-      }
-      const { target = 'primary', currentPassword, newPassword } = msg;
-      if (!currentPassword || currentPassword !== session.password) {
-        return { ok: false, error: 'Current password is incorrect.' };
-      }
-      if (!newPassword || newPassword.length < 4) {
-        return { ok: false, error: 'New password must be at least 4 characters.' };
-      }
-      if (target === 'primary' && newPassword === currentPassword) {
-        return { ok: false, error: 'New password cannot match the current password.' };
-      }
-
-      const { bytes } = await loadContainer(session.base);
-      if (!bytes) {
-        return { ok: false, error: 'Could not read vault file.' };
-      }
-      const deviceSecret = getSessionDeviceSecretBytes();
-
-      if (target === 'primary') {
-        // Prevent collision with the other slot's password
-        const otherSlice =
-          session.slot === 'real'
-            ? bytes.subarray(bytes.length / 2)
-            : bytes.subarray(0, bytes.length / 2);
-        const collides = await decryptSlot(newPassword, otherSlice, { deviceSecret });
-        if (collides) {
-          return { ok: false, error: 'New password cannot match the other slot password.' };
-        }
-
-        // Verify current password genuinely decrypts the active slot on disk
-        const activeSlice =
-          session.slot === 'real'
-            ? bytes.subarray(0, bytes.length / 2)
-            : bytes.subarray(bytes.length / 2);
-        const verified = await decryptSlot(currentPassword, activeSlice, { deviceSecret });
-        if (!verified) {
-          return { ok: false, error: 'Current password could not be verified against the vault file.' };
-        }
-
-        // Flush any pending timer and serialize through persistChain
-        if (persistTimer) {
-          clearTimeout(persistTimer);
-          persistTimer = null;
-        }
-        const task = persistChain.then(async () => {
-          const fresh = await loadContainer(session.base);
-          if (!fresh.bytes) throw new Error('Could not read vault file.');
-          session.data.updatedAt = Date.now();
-          const updated = await updateContainerSlot(fresh.bytes, session.slot, newPassword, session.data, {
-            deviceSecret,
-          });
-          session.base = await saveContainer(updated, {base:fresh, requireNative:Boolean(deviceSecret)});
-          session.password = newPassword;
-          await saveSessionToRam();
-        });
-        persistChain = task.catch(() => {});
-        await task;
-
-        // Clear stale Touch ID Keychain entry if enrolled so it doesn't hold the old password
-        let bioCleared = false;
-        if (session.slot === 'real') {
-          const bio = await getBiometricStatus();
-          if (bio.enrolled) {
-            await clearBiometric();
-            bioCleared = true;
-          }
-        }
-        scheduleAutoLock();
-        return { ok: true, bioCleared };
-      }
-
-      if (target === 'secondary') {
-        if (newPassword === session.password) {
-          return { ok: false, error: 'Secondary password cannot match the master password.' };
-        }
-        // Only modify Slot B when unlocked in Real Vault; in Decoy mode silently succeed
-        if (session.slot === 'real') {
-          const task = persistChain.then(async () => {
-            const fresh = await loadContainer(session.base);
-            if (!fresh.bytes) throw new Error('Could not read vault file.');
-            const decoyData = msg.secondaryPassword && await decryptSlot(msg.secondaryPassword,
-              fresh.bytes.subarray(fresh.bytes.length / 2), {deviceSecret});
-            if (!decoyData) throw new Error('Secondary password is incorrect.');
-            const updated = await updateContainerSlot(fresh.bytes, 'decoy', newPassword, decoyData, {
-              deviceSecret,
-            });
-            session.base = await saveContainer(updated, {base:fresh, requireNative:Boolean(deviceSecret)});
-            await saveSessionToRam();
-          });
-          persistChain = task.catch(() => {});
-          await task;
-        }
-        scheduleAutoLock();
-        return { ok: true, bioCleared: false };
-      }
-
-      return { ok: false, error: 'Invalid target.' };
-    }
-
-    case 'ENABLE_DEVICE_BIND': {
-      if (!session.unlocked || !session.password) {
-        return { ok: false, error: 'Vault is locked.' };
-      }
-      const { realPassword, decoyPassword } = msg;
-      if (!realPassword || !decoyPassword) {
-        return { ok: false, error: 'Enter both passwords.' };
-      }
-      if (realPassword === decoyPassword) {
-        return { ok: false, error: 'Master and secondary passwords must be different.' };
-      }
-      const deviceBind = await getDeviceBindStatus();
-      if (!deviceBind.available) {
-        return { ok: false, error: 'Secure Enclave is not supported on this device.' };
-      }
-      if (deviceBind.enabled) {
-        return { ok: false, error: 'Vault is already bound to this Mac.' };
-      }
-
-      if (persistTimer) {
-        clearTimeout(persistTimer);
-        persistTimer = null;
-      }
-
-      const task = persistChain.then(async () => {
-        const fresh = await loadContainer(session.base);
-        if (fresh.mode !== 'native' || !fresh.bytes) {
-          throw new Error('Device binding requires the local disk vault (Native Host).');
-        }
-        if (session.slot !== 'real' || realPassword !== session.password) {
-          throw new Error('Master password could not be verified.');
-        }
-
-        const slotA = fresh.bytes.subarray(0, fresh.bytes.length / 2);
-        const slotB = fresh.bytes.subarray(fresh.bytes.length / 2);
-        const [verifiedReal, decoyData] = await Promise.all([
-          decryptSlot(realPassword, slotA, { deviceSecret: null }),
-          decryptSlot(decoyPassword, slotB, { deviceSecret: null }),
-        ]);
-        if (!verifiedReal) {
-          throw new Error('Master password could not be verified against the vault file.');
-        }
-        if (!decoyData) {
-          throw new Error('Secondary password is incorrect.');
-        }
-
-        const seRes = await prepareDeviceBind();
-        if (!seRes || !seRes.ok || !seRes.secret) {
-          throw new Error(seRes?.error || 'Hardware verification was cancelled.');
-        }
-        const newSecretBytes = base64ToBytes(seRes.secret);
-        if (newSecretBytes.length !== 32) {
-          await abortDeviceBind(seRes.transactionId);
-          throw new Error('Invalid device key generated.');
-        }
-
-        try {
-          session.data.updatedAt = Date.now();
-          const boundContainer = await createContainer(realPassword, session.data, decoyPassword, decoyData, {
-            deviceSecret: newSecretBytes,
-            slotSize: fresh.bytes.length / 2,
-          });
-          session.base = await saveContainer(boundContainer, {base:fresh,
-            transactionId:seRes.transactionId, deviceKeyAction:'commit', requireNative:true});
-        } catch (err) {
-          await abortDeviceBind(seRes.transactionId);
-          throw err;
-        }
-
-        clearKeyCache();
-        session.deviceSecretB64 = seRes.secret;
-        await saveSessionToRam();
-      });
-      persistChain = task.catch(() => {});
-      await task;
-      scheduleAutoLock();
-      return { ok: true, deviceBind: { available: true, enabled: true } };
-    }
-
-    case 'DISABLE_DEVICE_BIND': {
-      if (!session.unlocked || !session.password) {
-        return { ok: false, error: 'Vault is locked.' };
-      }
-      const { realPassword, decoyPassword } = msg;
-      if (!realPassword || !decoyPassword) {
-        return { ok: false, error: 'Enter both passwords.' };
-      }
-      if (realPassword === decoyPassword) {
-        return { ok: false, error: 'Master and secondary passwords must be different.' };
-      }
-      const deviceBind = await getDeviceBindStatus();
-      if (!deviceBind.enabled) {
-        return { ok: false, error: 'Device binding is already disabled.' };
-      }
-
-      if (persistTimer) {
-        clearTimeout(persistTimer);
-        persistTimer = null;
-      }
-
-      const task = persistChain.then(async () => {
-        const fresh = await loadContainer(session.base);
-        if (fresh.mode !== 'native' || !fresh.bytes) {
-          throw new Error('Could not read local disk vault.');
-        }
-        if (session.slot !== 'real' || realPassword !== session.password) {
-          throw new Error('Master password could not be verified.');
-        }
-
-        let currentSecret = getSessionDeviceSecretBytes();
-        if (!currentSecret) {
-          const seRes = await deriveDeviceSecret();
-          if (!seRes || !seRes.ok || !seRes.secret) {
-            throw new Error(seRes?.error || 'Hardware verification was cancelled.');
-          }
-          currentSecret = base64ToBytes(seRes.secret);
-        }
-
-        const slotA = fresh.bytes.subarray(0, fresh.bytes.length / 2);
-        const slotB = fresh.bytes.subarray(fresh.bytes.length / 2);
-        const [verifiedReal, decoyData] = await Promise.all([
-          decryptSlot(realPassword, slotA, { deviceSecret: currentSecret }),
-          decryptSlot(decoyPassword, slotB, { deviceSecret: currentSecret }),
-        ]);
-        if (!verifiedReal) {
-          throw new Error('Master password could not be verified against the vault file.');
-        }
-        if (!decoyData) {
-          throw new Error('Secondary password is incorrect.');
-        }
-
-        session.data.updatedAt = Date.now();
-        const portableContainer = await createContainer(realPassword, session.data, decoyPassword, decoyData, {
-          deviceSecret: null,
-          slotSize: fresh.bytes.length / 2,
-        });
-        session.base = await saveContainer(portableContainer, {base:fresh, deviceKeyAction:'clear', requireNative:true});
-
-        clearKeyCache();
-        session.deviceSecretB64 = null;
-        await saveSessionToRam();
-      });
-      persistChain = task.catch(() => {});
-      await task;
-      scheduleAutoLock();
-      return { ok: true, deviceBind: { available: deviceBind.available, enabled: false } };
-    }
-
-    case 'BIO_ENROLL': {
-      if (!session.unlocked || !session.password) {
-        return { ok: false, error: 'Vault is locked.' };
-      }
-      if (session.slot !== 'real') {
-        // Silently report success without overwriting real biometric state
-        return { ok: true };
-      }
-      const res = await enrollBiometric(session.password);
-      return res && res.ok ? { ok: true } : { ok: false, error: res?.error || 'Could not enable Touch ID.' };
-    }
-
-    case 'BIO_CLEAR': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      await clearBiometric();
-      return { ok: true };
-    }
-
-    case 'BIO_UNLOCK': {
-      const deviceBind = await getDeviceBindStatus();
-      if (deviceBind.enabled) {
-        const res = await unlockWithBiometricAndDevice();
-        if (!res || !res.ok || !res.secret || !res.deviceSecret) {
-          return { ok: false, error: res?.error || 'Touch ID verification failed.' };
-        }
-        return performUnlock(res.secret, res.deviceSecret, true);
-      }
-      const bio = await unlockWithBiometric();
-      if (!bio || !bio.ok || !bio.secret) {
-        return { ok: false, error: bio?.error || 'Touch ID verification failed.' };
-      }
-      return performUnlock(bio.secret, null, true);
-    }
-
-    case 'SCAN_QR_IMAGE': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await scanQrViaNative(msg.imageB64);
-      return res;
-    }
-
-    case 'START_SCREEN_QR_OVERLAY': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      try {
-        const tabs = await api.tabs.query({ active: true, currentWindow: true });
-        const target = tabs?.[0];
-        if (!target || !target.id || !target.url || !/^https?:\/\//i.test(target.url)) {
-          return { ok: false, fallbackWindow: true, error: 'No active web page.' };
-        }
-        await api.scripting.executeScript({
-          target: { tabId: target.id },
-          files: ['/src/overlay-messages.js', '/src/screen-qr-overlay.js'],
-        });
-        return { ok: true };
-      } catch (err) {
-        return { ok: false, fallbackWindow: true, error: err?.message || 'Could not inject into page.' };
-      }
-    }
-
-    case 'SCAN_SCREEN_QR_RECT': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      try {
-        const tabs = await api.tabs.query({ active: true, currentWindow: true });
-        const target = tabs?.[0];
-        if (!target || !target.windowId) {
-          return { ok: false, error: 'Active tab not found.' };
-        }
-        const dataUrl = await api.tabs.captureVisibleTab(target.windowId, { format: 'png' });
-        const codes = await decodeQrFromTabScreenshot(dataUrl, msg.rect, msg.viewport);
-        if (!codes || codes.length === 0) {
-          return { ok: false, error: 'No QR code found inside the square.' };
-        }
-
-        let parsed = null;
-        for (const raw of codes) {
-          try {
-            parsed = parseOtpAuthUri(raw);
-            break;
-          } catch {
-            // Try next QR code if multiple exist on screen
-          }
-        }
-        if (!parsed) {
-          return { ok: false, error: 'QR read, but it is not a 2FA (otpauth://totp) code.' };
-        }
-
-        if (!Array.isArray(session.data.totp)) {
-          session.data.totp = [];
-        }
-        const item = {
-          id: generateId(),
-          issuer: String(parsed.issuer || '2FA').trim(),
-          account: String(parsed.account || '').trim(),
-          secret: String(parsed.secret).trim(),
-          digits: Number(parsed.digits) === 8 ? 8 : 6,
-          period: Math.max(10, Math.min(120, Number(parsed.period) || 30)),
-          algorithm: parsed.algorithm || 'SHA-1',
-          createdAt: Date.now(),
-        };
-        await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
-        recentScannedTotpIds.add(item.id);
-        scheduleAutoLock();
-
-        const totp = await generateTotp(item);
-        // Never send raw secret back to webpage overlay — only metadata & current code!
-        return {
-          ok: true,
-          item: { id: item.id, issuer: item.issuer, account: item.account },
-          totp,
-        };
-      } catch (err) {
-        return { ok: false, error: err?.message || 'Screen QR scan error.' };
-      }
-    }
-
-    case 'SCAN_QR_AND_ADD_TOTP': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      try {
-        const res = await scanQrViaNative(msg.imageB64);
-        const codes = res && res.ok && Array.isArray(res.codes) ? res.codes : [];
-        if (codes.length === 0) {
-          return { ok: false, error: 'No QR code found.' };
-        }
-        let parsed = null;
-        for (const raw of codes) {
-          try {
-            parsed = parseOtpAuthUri(raw);
-            break;
-          } catch {
-            // Try next QR code
-          }
-        }
-        if (!parsed) {
-          return { ok: false, error: 'QR read, but it is not a 2FA (otpauth://totp) code.' };
-        }
-        if (!Array.isArray(session.data.totp)) {
-          session.data.totp = [];
-        }
-        const item = {
-          id: generateId(),
-          issuer: String(parsed.issuer || '2FA').trim(),
-          account: String(parsed.account || '').trim(),
-          secret: String(parsed.secret).trim(),
-          digits: Number(parsed.digits) === 8 ? 8 : 6,
-          period: Math.max(10, Math.min(120, Number(parsed.period) || 30)),
-          algorithm: parsed.algorithm || 'SHA-1',
-          createdAt: Date.now(),
-        };
-        await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
-        recentScannedTotpIds.add(item.id);
-        scheduleAutoLock();
-        const totp = await generateTotp(item);
-        return {
-          ok: true,
-          item: { id: item.id, issuer: item.issuer, account: item.account },
-          totp,
-        };
-      } catch (err) {
-        return { ok: false, error: err?.message || 'QR scan error.' };
-      }
-    }
-
-    case 'GET_MATCHING_LOGINS_FOR_TAB': {
-      if (!session.unlocked || !session.data) return { ok: false, entries: [] };
-      if (session.data?.settings?.autoLoginPromptEnabled === false) {
-        return { ok: true, entries: [] };
-      }
-      const host = extractTabHost(sender?.tab?.url || '');
-      if (!host) return { ok: true, entries: [] };
-      const matches = getMatchingLoginsForHost(host);
-      // Never return raw passwords until user explicitly clicks Fill
-      return {
-        ok: true,
-        entries: matches.map((p) => ({
-          id: p.id,
-          title: p.title || host,
-          username: p.username || '',
-        })),
-      };
-    }
-
-    case 'GET_LOGIN_SECRET_FOR_TAB': {
-      if (!session.unlocked || !session.data) return { ok: false, error: 'Vault is locked.' };
-      const host = extractTabHost(sender?.tab?.url || '');
-      if (!host) return { ok: false, error: 'Invalid origin.' };
-      const found = getMatchingLoginsForHost(host).find((p) => p.id === msg.id);
-      if (!found) return { ok: false, error: 'Entry not found for this site.' };
-      return {
-        ok: true,
-        username: found.username || '',
-        password: found.password || '',
-      };
-    }
-
-    case 'STAGE_PENDING_LOGIN': {
-      if (!session.unlocked || !session.data) return { ok: false, pending: null };
-      if (session.data?.settings?.autoLoginPromptEnabled === false) {
-        return { ok: true, pending: null };
-      }
-      const tabId = sender?.tab?.id;
-      if (isGhostTab(session.ghostTabs, tabId)) {
-        return { ok: true, pending: null };
-      }
-      const rawUrl = sender?.tab?.url || '';
-      const host = extractTabHost(rawUrl);
-      const password = String(msg.password || '');
-      const username = String(msg.username || '').trim();
-      if (!tabId || !host || !password) return { ok: true, pending: null };
-
-      const existingForSite = getMatchingLoginsForHost(host);
-      // Already saved with identical username + password -> do not nag
-      const exactMatch = existingForSite.find(
-        (p) => (p.username || '').trim().toLowerCase() === username.toLowerCase() && p.password === password
-      );
-      if (exactMatch) {
-        pendingLoginByTab.delete(tabId);
-        return { ok: true, pending: null };
-      }
-
-      // Same site + username with different password -> offer Update
-      const updateTarget = username
-        ? existingForSite.find((p) => (p.username || '').trim().toLowerCase() === username.toLowerCase())
-        : null;
-
-      let originUrl = rawUrl;
-      try {
-        originUrl = new URL(rawUrl).origin;
-      } catch {
-        // Keep rawUrl
-      }
-
-      const cleanTitle =
-        String(msg.title || '')
-          .replace(/\s*[-|·•]\s*(log\s*in|sign\s*in|giriş).*$/i, '')
-          .trim() || host;
-
-      const record = {
-        host,
-        url: originUrl,
-        title: cleanTitle.slice(0, 120),
-        username: username.slice(0, 300),
-        password: password.slice(0, 2000),
-        mode: updateTarget ? 'update' : 'save',
-        existing: updateTarget,
-        expiresAt: Date.now() + PENDING_LOGIN_TTL_MS,
-      };
-      pendingLoginByTab.set(tabId, record);
-
-      return {
-        ok: true,
-        pending: {
-          host: record.host,
-          username: record.username,
-          mode: record.mode,
-          passwordLength: record.password.length,
-        },
-      };
-    }
-
-    case 'GET_PENDING_LOGIN_FOR_TAB': {
-      if (!session.unlocked || !session.data) return { ok: false, pending: null };
-      const tabId = sender?.tab?.id;
-      const host = extractTabHost(sender?.tab?.url || '');
-      if (!tabId || !host) return { ok: true, pending: null };
-      const rec = pendingLoginByTab.get(tabId);
-      if (!rec || Date.now() > rec.expiresAt) {
-        pendingLoginByTab.delete(tabId);
-        return { ok: true, pending: null };
-      }
-      if (!hostsRelated(rec.host, host)) {
-        return { ok: true, pending: null };
-      }
-      return {
-        ok: true,
-        pending: {
-          host: rec.host,
-          username: rec.username,
-          mode: rec.mode,
-          passwordLength: rec.password.length,
-        },
-      };
-    }
-
-    case 'CONFIRM_PENDING_LOGIN': {
-      if (!session.unlocked || !session.data) return { ok: false, error: 'Vault is locked.' };
-      const tabId = sender?.tab?.id;
-      if (!tabId) return { ok: false, error: 'Invalid tab.' };
-      const rec = pendingLoginByTab.get(tabId);
-      pendingLoginByTab.delete(tabId);
-      if (!rec || Date.now() > rec.expiresAt) {
-        return { ok: false, error: 'Pending login expired.' };
-      }
-
-      if (!Array.isArray(session.data.passwords)) session.data.passwords = [];
-      const finalUser = typeof msg.username === 'string' ? msg.username.trim().slice(0, 300) : rec.username;
-
-      if (rec.mode === 'update') {
-        if (!rec.existing || rec.existing.touchRequired || !session.data.passwords.includes(rec.existing)) {
-          throw new Error('This section changed. Refresh before editing.');
-        }
-        const passwords = session.data.passwords.map((p) =>
-          p === rec.existing
-            ? { ...p, username: finalUser || p.username, password: rec.password, updatedAt: Date.now() }
-            : p
-        );
-        await persistCurrentSession({patch:{passwords}});
-      } else {
-        const login = {
-          id: generateId(),
-          title: rec.title || rec.host,
-          username: finalUser,
-          password: rec.password,
-          url: rec.url,
-          notes: '',
-          updatedAt: Date.now(),
-        };
-        await persistCurrentSession({patch:{passwords:[login, ...session.data.passwords]}});
-      }
-      scheduleAutoLock();
-      return { ok: true };
-    }
-
-    case 'DISMISS_PENDING_LOGIN': {
-      if (sender?.tab?.id) pendingLoginByTab.delete(sender.tab.id);
-      return { ok: true };
-    }
-
-    case 'WEBAUTHN_PREFLIGHT': {
-      if (!session.unlocked || !session.data) {
-        return { ok: false, shouldIntercept: false };
-      }
-      if (session.data?.settings?.passkeyAutoInterceptEnabled === false) {
-        return { ok: true, shouldIntercept: false };
-      }
-      const rawUrl = sender?.tab?.url || '';
-      if (!isSecureWebAuthnUrl(rawUrl)) {
-        return { ok: true, shouldIntercept: false };
-      }
-      const tabUrl = new URL(rawUrl);
-      const rpId = String(msg.rpId || tabUrl.hostname).trim().toLowerCase().replace(/\.$/, '');
-      if (!isValidRpIdForHost(rpId, tabUrl.hostname)) {
-        return { ok: true, shouldIntercept: false };
-      }
-
-      const passkeys = (session.data.passkeys || []).filter((pk) => pk && pk.privateJwk && passkeyMatchesRpId(pk, rpId));
-      if (msg.action === 'create') {
-        const excludeSet = new Set((msg.excludeCredentialIds || []).map(String));
-        if (passkeys.some((pk) => excludeSet.has(pk.credentialId))) {
-          return { ok: true, shouldIntercept: false };
-        }
-        return { ok: true, shouldIntercept: true, rpId };
-      }
-
-      if (msg.action === 'get') {
-        const allowList = Array.isArray(msg.allowCredentialIds) && msg.allowCredentialIds.length > 0
-          ? new Set(msg.allowCredentialIds.map(String))
-          : null;
-        const matched = passkeys.filter((pk) => !allowList || allowList.has(pk.credentialId));
-        if (matched.length === 0) {
-          return { ok: true, shouldIntercept: false };
-        }
-        return {
-          ok: true,
-          shouldIntercept: true,
-          rpId,
-          matches: matched.map((pk) => ({
-            id: pk.id,
-            title: pk.title || pk.rpId,
-            rpId: pk.rpId,
-            userName: pk.userName || pk.userDisplayName || '',
-            algorithm: pk.algorithm || 'ES256',
-          })),
-        };
-      }
-      return { ok: true, shouldIntercept: false };
-    }
-
-    case 'WEBAUTHN_CREATE': {
-      if (!session.unlocked || !session.data) {
-        return { ok: false, error: 'Vault is locked.' };
-      }
-      const rawUrl = sender?.tab?.url || '';
-      if (!isSecureWebAuthnUrl(rawUrl)) {
-        return { ok: false, error: 'WebAuthn requires a secure origin.' };
-      }
-      const tabUrl = new URL(rawUrl);
-      const rpId = String(msg.rpId || tabUrl.hostname).trim().toLowerCase().replace(/\.$/, '');
-      if (!isValidRpIdForHost(rpId, tabUrl.hostname)) {
-        return { ok: false, error: 'Invalid RP ID for origin.' };
-      }
-
-      const { entry, credential } = await createWebAuthnCredential({
-        rpId,
-        rpName: msg.rpName || rpId,
-        origin: tabUrl.origin,
-        challengeB64Url: String(msg.challengeB64Url || ''),
-        userIdB64Url: String(msg.userIdB64Url || ''),
-        userName: msg.userName,
-        userDisplayName: msg.userDisplayName,
-      });
-
-      if (!Array.isArray(session.data.passkeys)) {
-        session.data.passkeys = [];
-      }
-      await persistCurrentSession({patch:{passkeys:[entry, ...session.data.passkeys]}});
-      scheduleAutoLock();
-      return { ok: true, credential };
-    }
-
-    case 'WEBAUTHN_GET': {
-      if (!session.unlocked || !session.data) {
-        return { ok: false, error: 'Vault is locked.' };
-      }
-      const rawUrl = sender?.tab?.url || '';
-      if (!isSecureWebAuthnUrl(rawUrl)) {
-        return { ok: false, error: 'WebAuthn requires a secure origin.' };
-      }
-      const tabUrl = new URL(rawUrl);
-      const rpId = String(msg.rpId || tabUrl.hostname).trim().toLowerCase().replace(/\.$/, '');
-      if (!isValidRpIdForHost(rpId, tabUrl.hostname)) {
-        return { ok: false, error: 'Invalid RP ID for origin.' };
-      }
-
-      const entry = (session.data.passkeys || []).find(
-        (pk) => pk && pk.id === msg.passkeyId && pk.privateJwk && passkeyMatchesRpId(pk, rpId)
-      );
-      if (!entry) {
-        return { ok: false, error: 'Matching passkey not found.' };
-      }
-
-      const { nextSignCount, credential } = await signWebAuthnAssertion({
-        entry,
-        rpId,
-        origin: tabUrl.origin,
-        challengeB64Url: String(msg.challengeB64Url || ''),
-      });
-      const passkeys = session.data.passkeys.map(p => p === entry ? {...entry, signCount:nextSignCount} : p);
-      await persistCurrentSession({patch:{passkeys}});
-      scheduleAutoLock();
-      return { ok: true, credential };
-    }
-
-    case 'GET_MATCHING_TOTP_FOR_TAB': {
-      if (!session.unlocked || !session.data) return { ok: false, entries: [] };
-      if (session.data?.settings?.autoTotpPromptEnabled === false) {
-        return { ok: true, entries: [] };
-      }
-      // Strictly derive hostname from browser-verified sender.tab.url (never trust page input)
-      const host = extractTabHost(sender?.tab?.url || '');
-      if (!host) return { ok: true, entries: [] };
-      const matches = getMatchingTotpItemsForHost(host);
-      const entries = [];
-      for (const item of matches) {
-        try {
-          const totp = await generateTotp(item);
-          entries.push({
-            id: item.id,
-            issuer: item.issuer || '2FA',
-            account: item.account || '',
-            totp,
-          });
-        } catch {
-          // Skip malformed secret
-        }
-      }
-      return { ok: true, entries };
-    }
-
-    case 'GET_TOTP_CODE': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const found = (session.data?.totp || []).find((t) => t.id === msg.id);
-      if (!found) return { ok: false, error: 'Entry not found.' };
-      // If requested from a webpage tab script, verify the TOTP entry actually belongs to that tab
-      if (sender?.tab?.url && !recentScannedTotpIds.has(found.id)) {
-        const host = extractTabHost(sender.tab.url);
-        const allowed = getMatchingTotpItemsForHost(host).some((it) => it.id === found.id);
-        if (!allowed) {
-          return { ok: false, error: 'Origin mismatch.' };
-        }
-      }
-      const totp = await generateTotp(found);
-      return { ok: true, totp };
-    }
-
-    case 'CAPTURE_TAB_FOR_QR': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      try {
-        const tabs = await api.tabs.query({ active: true, windowType: 'normal' });
-        const target = tabs.find((t) => t.url && /^https?:\/\//i.test(t.url)) || tabs[0];
-        if (!target || !target.windowId) {
-          return { ok: false, error: 'No open web tab found.' };
-        }
-        const dataUrl = await api.tabs.captureVisibleTab(target.windowId, {
-          format: 'jpeg',
-          quality: 88,
-        });
-        return { ok: true, dataUrl, tabTitle: target.title || '', tabUrl: target.url || '' };
-      } catch (err) {
-        return { ok: false, error: err?.message || 'Could not capture screenshot.' };
-      }
-    }
-
-    case 'ADD_TOTP': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const entry = msg.entry;
-      if (!entry || !entry.secret) {
-        return { ok: false, error: 'Invalid 2FA entry.' };
-      }
-      if (!Array.isArray(session.data.totp)) {
-        session.data.totp = [];
-      }
-      const item = {
-        id: generateId(),
-        issuer: String(entry.issuer || '2FA').trim(),
-        account: String(entry.account || '').trim(),
-        secret: String(entry.secret).trim(),
-        digits: Number(entry.digits) === 8 ? 8 : 6,
-        period: Math.max(10, Math.min(120, Number(entry.period) || 30)),
-        algorithm: entry.algorithm || 'SHA-1',
-        createdAt: Date.now(),
-      };
-      await persistCurrentSession({patch:{totp:[item, ...session.data.totp]}});
-      scheduleAutoLock();
-      return { ok: true, item, data: popupData(session.data) };
-    }
-
-    case 'DELETE_TOTP': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const totp = (session.data.totp || []).filter(t => t.id !== msg.id);
-      await persistCurrentSession({patch:{totp}});
-      scheduleAutoLock();
-      return { ok: true, data: popupData(session.data) };
-    }
-
-    case 'ABSORB_COOKIES': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await captureCookiesIntoVault({ wipeAfter: Boolean(msg.wipeAfter) });
-      scheduleAutoLock();
-      const liveStats = await getLiveBrowserStats();
-      return { ok: !res.error, ...res, liveStats, data: popupData(session.data) };
-    }
-
-    case 'RESTORE_COOKIES': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await restoreCookiesFromVault({
-        reloadTabs: msg.reloadTabs !== false,
-      });
-      scheduleAutoLock();
-      const liveStats = await getLiveBrowserStats();
-      return { ok: true, ...res, liveStats };
-    }
-
-    case 'RESTORE_DOMAIN_COOKIES': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const target = (msg.domain || '').toLowerCase();
-      const matching = (session.data.cookies || []).filter(
-        (c) => (c.d || '').replace(/^\./, '').toLowerCase() === target
-      );
-      const res = await restoreCookieList(matching, { reloadTabs: true });
-      if (msg.openTab && target) {
-        api.tabs.create({ url: `https://${target}` }).catch(() => {});
-      }
-      scheduleAutoLock();
-      const liveStats = await getLiveBrowserStats();
-      return { ok: true, ...res, liveStats };
-    }
-
-    case 'DELETE_DOMAIN_COOKIES': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const target = (msg.domain || '').toLowerCase();
-      const cookies = (session.data.cookies || []).filter(
-        (c) => (c.d || '').replace(/^\./, '').toLowerCase() !== target
-      );
-      await persistCurrentSession({patch:{cookies}});
-      scheduleAutoLock();
-      const liveStats = await getLiveBrowserStats();
-      return { ok: true, liveStats, data: popupData(session.data) };
-    }
-
-    case 'IMPORT_ITEMS': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked. Unlock Falsefloor first.' };
-      const incoming = msg.items || {};
-      const patch = {
-        passwords: [...(session.data.passwords || [])],
-        notes: [...(session.data.notes || [])],
-        totp: [...(session.data.totp || [])],
-      };
-      const now = Date.now();
-      const added = { passwords: 0, totp: 0, notes: 0 };
-      let duplicates = 0;
-
-      const pwKeys = new Set(patch.passwords.map(passwordKey));
-      for (const p of incoming.passwords || []) {
-        const entry = {
-          id: generateId(),
-          title: String(p.title || '').slice(0, 300),
-          username: String(p.username || '').slice(0, 500),
-          password: String(p.password || '').slice(0, 2000),
-          url: String(p.url || '').slice(0, 2000),
-          notes: String(p.notes || '').slice(0, 20000),
-          folder: String(p.folder || '').slice(0, 200),
-          updatedAt: now,
-        };
-        const key = passwordKey(entry);
-        if (pwKeys.has(key)) {
-          duplicates++;
-          continue;
-        }
-        pwKeys.add(key);
-        patch.passwords.push(entry);
-        added.passwords++;
-      }
-
-      const tKeys = new Set(patch.totp.map(totpKey));
-      for (const t of incoming.totp || []) {
-        if (!t || !t.secret) continue;
-        const entry = {
-          id: generateId(),
-          issuer: String(t.issuer || '2FA').slice(0, 200),
-          account: String(t.account || '').slice(0, 300),
-          secret: String(t.secret).trim(),
-          digits: Number(t.digits) === 8 ? 8 : 6,
-          period: Math.max(10, Math.min(120, Number(t.period) || 30)),
-          algorithm: t.algorithm || 'SHA-1',
-          createdAt: now,
-        };
-        const key = totpKey(entry);
-        if (tKeys.has(key)) {
-          duplicates++;
-          continue;
-        }
-        tKeys.add(key);
-        patch.totp.push(entry);
-        added.totp++;
-      }
-
-      const nKeys = new Set(patch.notes.map(noteKey));
-      for (const n of incoming.notes || []) {
-        const entry = {
-          id: generateId(),
-          title: String(n.title || 'Note').slice(0, 300),
-          content: String(n.content || '').slice(0, 50000),
-          updatedAt: now,
-        };
-        const key = noteKey(entry);
-        if (nKeys.has(key)) {
-          duplicates++;
-          continue;
-        }
-        nKeys.add(key);
-        patch.notes.push(entry);
-        added.notes++;
-      }
-
-      await persistCurrentSession({patch, action:'import'});
-      scheduleAutoLock();
-      return { ok: true, added, duplicates };
-    }
-
-    case 'SAVE_DATA': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const {field, before, value} = msg;
-      if (!['passwords','bookmarks','notes','passkeys','history','settings'].includes(field) ||
-          (field === 'settings' ? !value || typeof value !== 'object' || Array.isArray(value) : !Array.isArray(value))) {
-        throw new Error('Invalid vault section.');
-      }
-      let next = value;
-      if (field === 'passwords') {
-        next = popupPasswords(session.data.passwords, before, value);
-      } else if (JSON.stringify(before) !== JSON.stringify(session.data[field])) {
-        throw new Error('This section changed. Refresh before editing.');
-      }
-      await persistCurrentSession({patch:{[field]:next}});
-      scheduleAutoLock();
-      updateBadge();
-      return { ok: true, data: popupData(session.data) };
-    }
-
-    case 'ABSORB_HISTORY': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await captureHistoryIntoVault({ wipeAfter: Boolean(msg.wipeAfter) });
-      scheduleAutoLock();
-      const liveStats = await getLiveBrowserStats();
-      return { ok: true, added: res.added, warning:res.warning, liveStats, data: popupData(session.data) };
-    }
-
-    case 'RESTORE_HISTORY': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await restoreHistoryFromVault();
-      scheduleAutoLock();
-      const liveStats = await getLiveBrowserStats();
-      return { ok: true, ...res, liveStats };
-    }
-
-    case 'ABSORB_BOOKMARKS': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      if (!api.bookmarks || typeof api.bookmarks.getTree !== 'function') {
-        return { ok: false, error: 'Bookmarks API unavailable.' };
-      }
-
-      const tree = await api.bookmarks.getTree();
-      const found = flattenBookmarks(tree);
-      const bookmarks = [...(session.data.bookmarks || [])];
-      const existingUrls = new Set(bookmarks.map(b => b.url));
-      const added = [];
-      for (const bm of found) {
-        if (existingUrls.has(bm.url)) continue;
-        existingUrls.add(bm.url);
-        const {browserId, ...entry} = bm;
-        bookmarks.unshift(entry);
-        added.push(bm);
-      }
-      await persistCurrentSession({patch:{bookmarks}});
-      let removed = 0;
-      if (msg.wipeAfter) {
-        for (const bm of added) {
-          try {
-            const [live] = await api.bookmarks.get(bm.browserId);
-            if (live.url !== bm.url || (live.title || live.url) !== bm.title) continue;
-            await api.bookmarks.remove(bm.browserId);
-            removed++;
-          } catch {
-            // Protected, moved or already deleted.
-          }
-        }
-      }
-      scheduleAutoLock();
-      const warning = msg.wipeAfter && removed < found.length
-        ? 'Duplicate, changed or protected bookmarks were left in the browser.' : null;
-      return {ok:true, added:added.length, removed, warning, data:popupData(session.data)};
-    }
-
-    case 'WIPE_BROWSER_NOW': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await wipeBrowserTraces();
-      scheduleAutoLock();
-      return { ok: true, ...res };
-    }
-
-    case 'GET_GHOST_STATUS': {
-      if (!session.unlocked) {
-        return { ok: true, activeTabIsGhost: false, activeGhostCount: 0, activeTabId: null };
-      }
-      if (!session.ghostTabs || typeof session.ghostTabs !== 'object') {
-        session.ghostTabs = {};
-      }
-      let activeTabId = null;
-      try {
-        const tabs = await api.tabs.query({ active: true, currentWindow: true });
-        activeTabId = tabs?.[0]?.id ?? null;
-      } catch {
-        // Ignore
-      }
-      return {
-        ok: true,
-        activeTabId,
-        activeTabIsGhost: activeTabId !== null && isGhostTab(session.ghostTabs, activeTabId),
-        activeGhostCount: Object.keys(session.ghostTabs).length,
-      };
-    }
-
-    case 'TOGGLE_GHOST_TAB':
-    case 'OPEN_GHOST_TAB': {
-      if (!session.unlocked) return {ok:false, error:'Vault is locked.'};
-      const [tab] = msg.type === 'TOGGLE_GHOST_TAB' ? await api.tabs.query({active:true,currentWindow:true}) : [];
-      if (tab && isGhostTab(session.ghostTabs, tab.id)) {
-        await burnGhostTab(tab.id, {closeTab:true});
-        return {ok:true, activeTabIsGhost:false, activeGhostCount:Object.keys(session.ghostTabs).length};
-      }
-      const id = await openPrivateTab(api, tab?.url);
-      session.ghostTabs[id] = {privateTab:true};
-      updateGhostBadgeForTab(id, true);
-      await saveSessionToRam();
-      return {ok:true, tabId:id, activeTabIsGhost:true, activeGhostCount:Object.keys(session.ghostTabs).length};
-    }
-
-    case 'BURN_GHOST_TAB': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      let targetTabId = msg.tabId;
-      if (!targetTabId) {
-        const tabs = await api.tabs.query({ active: true, currentWindow: true });
-        targetTabId = tabs?.[0]?.id;
-      }
-      if (!targetTabId) return { ok: false, error: 'No Ghost Tab selected.' };
-      const burnRes = await burnGhostTab(targetTabId, { closeTab:true });
-      if (!burnRes.burned) return {ok:false, error:'Not a Ghost Tab.'};
-      return {
-        ok: true,
-        activeTabIsGhost: false,
-        activeGhostCount: Object.keys(session.ghostTabs || {}).length,
-        ...burnRes,
-      };
-    }
-
-    case 'BURN_ALL_GHOST_TABS': {
-      if (!session.unlocked) return { ok: false, error: 'Vault is locked.' };
-      const res = await burnAllGhostTabs();
-      return { ok: true, activeTabIsGhost: false, activeGhostCount: 0, ...res };
-    }
-
-    case 'DOWNLOAD_BYTES':
-    case 'EXPORT_VAULT': {
-      if (msg.type === 'DOWNLOAD_BYTES' && sender) throw new Error('Unauthorized sender.');
-      if (!session.unlocked) throw new Error('Vault is locked.');
-      const { bytes } = await loadContainer(session.base);
-      if (!bytes) throw new Error('No vault available to export.');
-      if (msg.type === 'DOWNLOAD_BYTES') return bytes;
-      return { ok: true, b64: bytesToBase64(bytes) };
-    }
-
-    case 'IMPORT_VAULT':
-    case 'RESTORE_BACKUP':
-      return exclusiveWrite(() => restoreVault(msg, upload));
-
-    case 'RESET_ALL':
-      return exclusiveWrite(async () => {
-        const base = await destination(msg);
-        await destroyAllContainers(base);
-        await clearSession();
-        backupWarning = null;
-        return {ok:true};
-      });
-
-    default:
-      return { ok: false, error: 'Unknown command.' };
-  }
+  return dispatchMessage(msg, sender, upload);
 }

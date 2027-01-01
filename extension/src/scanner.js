@@ -1,7 +1,7 @@
 import './theme-boot.js';
 import { initLanguage, translatePage, translator } from './i18n.js';
 import { translateError } from './errors.js';
-import messages from './tools-messages.js';
+import messages from './messages.js';
 import { api } from './storage.js';
 import { generateTotp, parseOtpAuthUri } from './totp.js';
 

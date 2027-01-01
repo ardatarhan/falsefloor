@@ -2,7 +2,7 @@ import { makeSiteIcon } from './brand-icons.js';
 import { decodeImportBytes, MAX_IMPORT_BYTES, parseImportFile } from './importers.js';
 import { initLanguage, translatePage, translator } from './i18n.js';
 import { translateError } from './errors.js';
-import messages from './tools-messages.js';
+import messages from './messages.js';
 
 await initLanguage();
 translatePage(messages);

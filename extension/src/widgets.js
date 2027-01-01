@@ -1,9 +1,7 @@
 import { translator } from './i18n.js';
+import messages from './messages.js';
 
-const t = translator({
-  Decrease: ['Azalt','Verringern','Diminuer','Disminuir','Уменьшить'],
-  Increase: ['Artır','Erhöhen','Augmenter','Aumentar','Увеличить'],
-});
+const t = translator(messages);
 
 // Falsefloor custom UI widgets (zero dependencies, no innerHTML).
 // Replaces native-looking controls with consistent, themeable components.

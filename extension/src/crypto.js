@@ -216,31 +216,46 @@ function cacheId(salt, kdf, bindTag) {
   return `${kdf}:${bindTag}:${hex}`;
 }
 
-function cacheGet(salt, kdf, password, bindTag) {
-  const hit = keyCache.get(cacheId(salt, kdf, bindTag));
-  return hit && hit.password === password ? hit.key : null;
+// Cache entries keep a SHA-256 digest of the slot password instead of the plaintext
+// string, so repeated autosaves stay instant without retaining extra password copies.
+export async function keyPasswordDigest(password) {
+  const bytes = typeof password === 'string' ? encoder.encode(password) : password;
+  try {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    let hex = '';
+    for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
+    return hex;
+  } finally {
+    if (typeof password === 'string') bytes.fill(0);
+  }
 }
 
-function cachePut(salt, kdf, password, bindTag, key) {
+function cacheGet(salt, kdf, digest, bindTag) {
+  const hit = keyCache.get(cacheId(salt, kdf, bindTag));
+  return hit && hit.digest === digest ? hit.key : null;
+}
+
+function cachePut(salt, kdf, digest, bindTag, key) {
   if (keyCache.size >= MAX_CACHED_KEYS) {
     keyCache.delete(keyCache.keys().next().value);
   }
-  keyCache.set(cacheId(salt, kdf, bindTag), { password, key });
+  keyCache.set(cacheId(salt, kdf, bindTag), { digest, key });
 }
 
 export function clearKeyCache() {
   keyCache.clear();
 }
 
-async function getKey(password, salt, kdf, deviceSecret = null, bindTag = null) {
+async function getKey(password, salt, kdf, deviceSecret = null, bindTag = null, digest = null) {
   const tag = bindTag ?? (await computeBindTag(deviceSecret));
-  const cached = cacheGet(salt, kdf, password, tag);
+  digest ??= await keyPasswordDigest(password);
+  const cached = cacheGet(salt, kdf, digest, tag);
   if (cached) return cached;
   const key =
     kdf === KDF_PBKDF2
       ? await derivePbkdf2Key(password, salt, deviceSecret)
       : await deriveArgon2Key(password, salt, deviceSecret);
-  cachePut(salt, kdf, password, tag, key);
+  cachePut(salt, kdf, digest, tag, key);
   return key;
 }
 
@@ -290,12 +305,13 @@ export async function encryptSlot(password, dataObj, options = {}) {
   const deviceSecret = options.deviceSecret || null;
   const bindTag = await computeBindTag(deviceSecret);
 
+  const digest = await keyPasswordDigest(password);
   let salt = null;
   let key = null;
   const prev = options.reuseFrom;
   if (prev && prev.length === slotSize) {
     const prevSalt = prev.slice(0, SALT_LEN);
-    const hit = cacheGet(prevSalt, kdf, password, bindTag);
+    const hit = cacheGet(prevSalt, kdf, digest, bindTag);
     if (hit) {
       salt = prevSalt;
       key = hit;
@@ -303,7 +319,7 @@ export async function encryptSlot(password, dataObj, options = {}) {
   }
   if (!key) {
     salt = randomBytes(SALT_LEN);
-    key = await getKey(password, salt, kdf, deviceSecret, bindTag);
+    key = await getKey(password, salt, kdf, deviceSecret, bindTag, digest);
   }
 
   const plaintext = new Uint8Array(HEADER_LEN + limit);

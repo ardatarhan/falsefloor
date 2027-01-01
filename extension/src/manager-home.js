@@ -2,26 +2,9 @@ import {locale, translator} from './i18n.js';
 import {assess} from './health.js';
 import {categories, categoryName} from './manager-archive.js';
 import {icon, logo} from './manager-art.js';
+import messages from './messages.js';
 
-const t = translator({
-  'Customize home': ['Ana sayfayı özelleştir', 'Startseite anpassen', 'Personnaliser l’accueil', 'Personalizar inicio', 'Настроить главную'],
-  Save: ['Kaydet', 'Speichern', 'Enregistrer', 'Guardar', 'Сохранить'],
-  'Vault overview': ['Kasaya genel bakış', 'Tresorübersicht', 'Aperçu du coffre', 'Resumen de la bóveda', 'Обзор хранилища'],
-  Favorites: ['Favoriler', 'Favoriten', 'Favoris', 'Favoritos', 'Избранное'],
-  'Recently updated': ['Son güncellenenler', 'Zuletzt geändert', 'Modifications récentes', 'Cambios recientes', 'Недавние изменения'],
-  'Password reminders': ['Parola hatırlatıcıları', 'Passworterinnerungen', 'Rappels de mot de passe', 'Recordatorios de contraseñas', 'Напоминания о паролях'],
-  'New password': ['Yeni parola', 'Neues Passwort', 'Nouveau mot de passe', 'Nueva contraseña', 'Новый пароль'],
-  'New note': ['Yeni not', 'Neue Notiz', 'Nouvelle note', 'Nueva nota', 'Новая заметка'],
-  Overview: ['Genel bakış', 'Übersicht', 'Vue d’ensemble', 'Resumen', 'Обзор'],
-  'Security score': ['Güvenlik puanı', 'Sicherheitswert', 'Score de sécurité', 'Puntuación de seguridad', 'Оценка безопасности'],
-  'View all': ['Tümünü gör', 'Alle anzeigen', 'Tout voir', 'Ver todo', 'Показать все'],
-  'Open library': ['Kitaplığı aç', 'Bibliothek öffnen', 'Ouvrir la bibliothèque', 'Abrir biblioteca', 'Открыть библиотеку'],
-  'Mark items as favorites in your library to see them here.': ['Öğeleri burada görmek için kitaplıkta favorilere ekleyin.', 'Markiere Einträge in der Bibliothek als Favoriten, um sie hier zu sehen.', 'Ajoutez des éléments à vos favoris dans la bibliothèque pour les retrouver ici.', 'Marca elementos como favoritos en tu biblioteca para verlos aquí.', 'Добавьте записи в избранное в библиотеке, чтобы видеть их здесь.'],
-  'New and edited items will appear here.': ['Yeni ve düzenlenen öğeler burada görünür.', 'Neue und bearbeitete Einträge erscheinen hier.', 'Les éléments nouveaux et modifiés apparaîtront ici.', 'Aquí aparecerán los elementos nuevos y modificados.', 'Здесь появятся новые и изменённые записи.'],
-  'No passwords are due for a change.': ['Değişim zamanı gelen parola yok.', 'Kein Passwortwechsel fällig.', 'Aucun mot de passe à renouveler.', 'No hay contraseñas pendientes de cambio.', 'Сейчас нет паролей, которые пора сменить.'],
-  'Change due': ['Değişim zamanı geldi', 'Wechsel fällig', 'À renouveler', 'Cambio pendiente', 'Пора сменить'],
-  'Choose widgets to show on your home page.': ['Ana sayfanızda gösterilecek bileşenleri seçin.', 'Wähle die Widgets für deine Startseite aus.', 'Choisissez les widgets à afficher sur votre page d’accueil.', 'Elige los widgets que se mostrarán en el inicio.', 'Выберите виджеты для главной страницы.'],
-});
+const t = translator(messages);
 
 const labels = {stats: 'Vault overview', favorites: 'Favorites', recent: 'Recently updated', reminders: 'Password reminders'};
 const fields = Object.keys(categories);

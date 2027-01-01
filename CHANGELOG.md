@@ -2,6 +2,18 @@
 
 All notable changes to Falsefloor are documented in this file.
 
+## [Unreleased]
+
+### Security
+- Persist only an explicit allowlist of session fields in extension-only `storage.session` and keep a SHA-256 password digest instead of plaintext in the session key cache.
+
+### Changed
+- Password dialogs mask saved and new passwords by default and provide a Show/Hide toggle.
+- Overlay prompts answer while a vault save is busy and no longer inject duplicate scripts on repeated tab updates.
+
+### Fixed
+- WebAuthn passkeys no longer advertise backup eligibility/state flags (`BE`/`BS`) for single-device vault credentials.
+
 ## [2.1.0] - 2026-12-27
 
 - Titanium Edition opens directly in the library. Search from any manager page, select an entry to see its details and open full-page settings from the sidebar.

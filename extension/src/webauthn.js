@@ -172,8 +172,8 @@ export async function createWebAuthnCredential({
   const clientDataJSON = encoder.encode(JSON.stringify(clientDataObj));
 
   const rpIdHash = await sha256(encoder.encode(rpId));
-  // Flags: UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) | AT (0x40) = 0x5d
-  const flags = new Uint8Array([0x5d]);
+  // Flags: UP (0x01) | UV (0x04) | AT (0x40) = 0x45. Not BE/BS: the key is single-device in the vault.
+  const flags = new Uint8Array([0x45]);
   const signCount = new Uint8Array([0, 0, 0, 0]);
   const aaguid = new Uint8Array(16);
   const credIdLen = new Uint8Array([(rawId.length >> 8) & 0xff, rawId.length & 0xff]);
@@ -237,8 +237,8 @@ export async function signWebAuthnAssertion({ entry, rpId, origin, challengeB64U
   const clientDataHash = await sha256(clientDataJSON);
 
   const rpIdHash = await sha256(encoder.encode(rpId));
-  // Flags: UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) = 0x1d
-  const flags = new Uint8Array([0x1d]);
+  // Flags: UP (0x01) | UV (0x04) = 0x05. Not BE/BS: the key is single-device in the vault.
+  const flags = new Uint8Array([0x05]);
   const sc = new Uint8Array(4);
   new DataView(sc.buffer).setUint32(0, nextSignCount, false);
   const authenticatorData = concatBytes(rpIdHash, flags, sc);

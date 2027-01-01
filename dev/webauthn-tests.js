@@ -72,7 +72,7 @@ await step('WebAuthn registration + assertion + real ECDSA DER signature verific
   const expectedRpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode('github.com')));
   const rpHashMatch = expectedRpHash.every((b, i) => authData[i] === b);
   check('Registration authData rpIdHash matches SHA-256(rpId)', rpHashMatch);
-  check('Registration authData flags = 0x5d (UP|UV|BE|BS|AT)', authData[32] === 0x5d, `0x${authData[32].toString(16)}`);
+  check('Registration authData flags = 0x45 (UP|UV|AT)', authData[32] === 0x45, `0x${authData[32].toString(16)}`);
 
   const attObj = base64UrlToBytes(created.credential.response.attestationObjectB64Url);
   const attStr = new TextDecoder('latin1').decode(attObj);
@@ -98,7 +98,7 @@ await step('WebAuthn registration + assertion + real ECDSA DER signature verific
   check('Assertion clientDataJSON type/challenge valid', cdGet.type === 'webauthn.get' && cdGet.challenge === assertChallenge);
 
   const getAuthData = base64UrlToBytes(asserted.credential.response.authenticatorDataB64Url);
-  check('Assertion authData length = 37 & flags = 0x1d', getAuthData.length === 37 && getAuthData[32] === 0x1d);
+  check('Assertion authData length = 37 & flags = 0x05 (UP|UV)', getAuthData.length === 37 && getAuthData[32] === 0x05);
 
   const derSig = base64UrlToBytes(asserted.credential.response.signatureB64Url);
   check('Signature is valid ASN.1 DER SEQUENCE', derSig[0] === 0x30 && derSig[1] === derSig.length - 2);

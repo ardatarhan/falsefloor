@@ -1,49 +1,10 @@
 import {translator, locale} from './i18n.js';
 import {icon} from './manager-art.js';
-import settingsMessages from './settings-messages.js';
-import labels from './popup-static-messages.js';
+import messages from './messages.js';
 import {translateError} from './errors.js';
 
-const settings = translator({...labels, ...settingsMessages});
-const t = translator({
-  'Open vault':['Açık kasa','Geöffneter Tresor','Coffre ouvert','Bóveda abierta','Открытое хранилище'],
-  'Compare to':['Karşılaştırılacak hedef','Vergleichen mit','Comparer avec','Comparar con','Сравнить с'],
-  'Second backup password':['İkinci yedeğin parolası','Passwort der zweiten Sicherung','Mot de passe de la seconde sauvegarde','Contraseña de la segunda copia','Пароль второй копии'],
-  'Managed backups':['Yönetilen yedekler','Verwaltete Sicherungen','Sauvegardes gérées','Copias gestionadas','Управляемые резервные копии'],
-  'Back up now':['Şimdi yedekle','Jetzt sichern','Sauvegarder maintenant','Crear copia ahora','Создать копию сейчас'],
-  'Restore or export in the popup':['Açılır pencerede geri yükle veya dışa aktar','Im Popup wiederherstellen oder exportieren','Restaurer ou exporter dans la fenêtre contextuelle','Restaurar o exportar en la ventana emergente','Восстановить или экспортировать во всплывающем окне'],
-  'External copies':['Harici kopyalar','Externe Kopien','Copies externes','Copias externas','Внешние копии'],
-  'Reset and panic do not delete external copies. Device-bound copies still need the original device key.':[
-    'Sıfırlama ve panik işlemleri harici kopyaları silmez. Cihaza bağlı kopyalar için orijinal cihaz anahtarı gerekir.',
-    'Zurücksetzen und Panikmodus löschen externe Kopien nicht. Gerätegebundene Kopien benötigen weiterhin den ursprünglichen Geräteschlüssel.',
-    'La réinitialisation et le mode panique ne suppriment pas les copies externes. Les copies liées à un appareil exigent toujours sa clé d’origine.',
-    'El restablecimiento y el modo pánico no eliminan las copias externas. Las copias vinculadas al dispositivo siguen necesitando la clave original del dispositivo.',
-    'Сброс и режим паники не удаляют внешние копии. Для копий с привязкой к устройству по-прежнему нужен исходный ключ устройства.'
-  ],
-  'Choose folder':['Klasör seç','Ordner wählen','Choisir un dossier','Elegir carpeta','Выбрать папку'],
-  'Enabled':['Etkin','Aktiviert','Activé','Activado','Включено'],
-  'Disabled':['Devre dışı','Deaktiviert','Désactivé','Desactivado','Отключено'],
-  'Disable':['Devre dışı bırak','Deaktivieren','Désactiver','Desactivar','Отключить'],
-  'Stop saving external copies?':['Harici kopyaların kaydı durdurulsun mu?','Keine externen Kopien mehr speichern?','Arrêter d’enregistrer des copies externes ?','¿Dejar de guardar copias externas?','Прекратить сохранение внешних копий?'],
-  'Existing copies will stay in the folder.':['Mevcut kopyalar klasörde kalacak.','Vorhandene Kopien bleiben im Ordner.','Les copies existantes resteront dans le dossier.','Las copias existentes permanecerán en la carpeta.','Существующие копии останутся в папке.'],
-  'Loading…':['Yükleniyor…','Wird geladen…','Chargement…','Cargando…','Загрузка…'],
-  'Compare':['Karşılaştır','Vergleichen','Comparer','Comparar','Сравнить'],
-  'Compare with the open vault':['Açık kasayla karşılaştır','Mit geöffnetem Tresor vergleichen','Comparer avec le coffre ouvert','Comparar con la bóveda abierta','Сравнить с открытым хранилищем'],
-  'Changes since this backup':['Bu yedekten bu yana değişiklikler','Änderungen seit dieser Sicherung','Modifications depuis cette sauvegarde','Cambios desde esta copia','Изменения с момента создания копии'],
-  'Added':['Eklenen','Hinzugefügt','Ajouts','Añadidos','Добавлено'],
-  'Changed':['Değişen','Geändert','Modifications','Modificados','Изменено'],
-  'Removed':['Kaldırılan','Entfernt','Suppressions','Eliminados','Удалено'],
-  'Passwords':['Parolalar','Passwörter','Mots de passe','Contraseñas','Пароли'],
-  'Notes':['Notlar','Notizen','Notes','Notas','Заметки'],
-  'Bookmarks':['Yer imleri','Lesezeichen','Marque-pages','Marcadores','Закладки'],
-  'Cards':['Kartlar','Karten','Cartes','Tarjetas','Карты'],
-  'Identities':['Kimlikler','Identitäten','Identités','Identidades','Удостоверения'],
-  'Attachments':['Ekler','Anhänge','Pièces jointes','Archivos adjuntos','Вложения'],
-  'Authenticator codes':['Doğrulama kodları','Authentifizierungscodes','Codes d’authentification','Códigos de autenticación','Коды аутентификации'],
-  'Passkeys':['Geçiş anahtarları','Passkeys','Clés d’accès','Claves de acceso','Ключи доступа'],
-  'Protected item':['Korumalı öğe','Geschützter Eintrag','Élément protégé','Elemento protegido','Защищённая запись'],
-  'Untitled':['Başlıksız','Ohne Titel','Sans titre','Sin título','Без названия'],
-});
+const t = translator(messages);
+const settings = t;
 
 const areas = {passwords:'Passwords', notes:'Notes', bookmarks:'Bookmarks', cards:'Cards',
   identities:'Identities', files:'Attachments', totp:'Authenticator codes', passkeys:'Passkeys'};

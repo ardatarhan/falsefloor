@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest minor release (`1.11.x`) receives security fixes.
+Only the latest minor release (`2.1.x`) receives security fixes.
 
 Managed snapshots are encrypted container copies, not independent recovery keys. Dates, sizes and digests can reveal snapshot activity. Checksums detect accidental corruption, not a malicious rewrite of both data and metadata. Password changes do not re-encrypt old snapshots. Device binding requires the matching key. Keeping backups after a panic wipe leaves prior data recoverable; deletion cannot guarantee physical erasure on SSDs or removal from external backups. Upgrade all clients before increasing capacity.
 
@@ -35,7 +35,7 @@ Version 1.10.1 checks disk revisions atomically with the v2 host. Legacy hosts s
 - **Primary KDF:** **Argon2id** (`iterations = 3`, `memorySize = 65536` [64 MiB], `parallelism = 1`, `hashLength = 32`), implemented via unmodified vendored `hash-wasm@4.13.0` WebAssembly under CSP `script-src 'self' 'wasm-unsafe-eval'`.
 - **Legacy migration:** Pre-v1.5 PBKDF2-SHA512 (310,000 iterations) unbound slots decrypt transparently and re-encrypt to Argon2id on unlock.
 - **KDF fault safety:** If WebAssembly/Argon2 fails to initialize, `KdfUnavailableError` is raised and **never** counted as a wrong password attempt (preventing accidental self-destruct).
-- **Session key cache:** Non-extractable `CryptoKey` handles are cached in memory per `(kdf, bindTag, salt)` while unlocked so autosaves complete in ~1–3 ms while still generating a fresh 96-bit random GCM IV on every write. `clearKeyCache()` runs immediately on lock.
+- **Session key cache:** Non-extractable `CryptoKey` handles are cached in memory per `(kdf, bindTag, salt)` while unlocked so autosaves complete in ~1–3 ms while still generating a fresh 96-bit random GCM IV on every write. Cache entries are matched with a SHA-256 digest of the slot password instead of retaining an extra plaintext copy, and `clearKeyCache()` runs immediately on lock.
 
 ### 3. Optional macOS Secure Enclave Device Binding
 
@@ -53,6 +53,7 @@ When enabled in **Settings → Security → Bind to this Mac** (Apple Silicon Ma
 
 - **Symlink defense:** `nullvault_host.py` rejects symlinks (`os.path.islink`) and uses `O_NOFOLLOW` on all file opens (`vault.bin`, `vault.bin.part`, `.state`, `.device_key`, `.watchdog.token`).
 - **3-pass shredding:** Panic/self-destruct overwrites files in-place (`random`, `zeros`, `random` with `fsync` per pass). Note that on copy-on-write / wear-leveled SSD filesystems (such as APFS/NVMe), in-place overwrites are best-effort rather than physically guaranteed at the flash translation layer; full-disk encryption (FileVault / BitLocker) and Secure Enclave binding are strongly recommended alongside Falsefloor.
+- **Browser session checkpoint:** While unlocked, `storage.session` keeps an allowlisted checkpoint so a background-worker restart can rehydrate: slot password and device secret (when bound), session metadata, ghost tab IDs, and unsaved browser-sync fields only; committed records are reloaded from the container. Access is restricted to extension trusted contexts (`setAccessLevel('TRUSTED_CONTEXTS')` where supported; Firefox restricts `storage.session` to extension pages), and the checkpoint is cleared on lock. It lives in browser session memory and is outside the threat model for compromised browser profiles or unlocked memory.
 - **Zero-network enforcement:** `content_security_policy.extension_pages` sets `connect-src 'none'; object-src 'none'`. No remote fonts, CDNs, telemetry, or favicon fetches are performed (tab favicons are cached strictly from browser-supplied local `data:image/*` URIs).
 
 ---

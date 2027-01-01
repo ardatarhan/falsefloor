@@ -1,37 +1,9 @@
 import {translator} from './i18n.js';
 import {icon} from './manager-art.js';
+import messages from './messages.js';
 import {password, passphrase, pin} from './generator.js';
 
-const t = translator({
-  'Generator':['Üreteç','Generator','Générateur','Generador','Генератор'],
-  'Password':['Parola','Passwort','Mot de passe','Contraseña','Пароль'],
-  'Passphrase':['Parola cümlesi','Passphrase','Phrase secrète','Frase de contraseña','Парольная фраза'],
-  'PIN':['PIN','PIN','Code PIN','PIN','ПИН-код'],
-  'Generated locally. Nothing is saved.':['Cihazınızda üretilir. Hiçbir şey kaydedilmez.','Lokal erstellt. Es wird nichts gespeichert.','Génération locale. Rien n’est enregistré.','Se genera en tu dispositivo. No se guarda nada.','Создаётся на устройстве. Ничего не сохраняется.'],
-  'Regenerate':['Yeniden üret','Neu erstellen','Régénérer','Volver a generar','Создать заново'],
-  'Copy':['Kopyala','Kopieren','Copier','Copiar','Копировать'],
-  'Length':['Uzunluk','Länge','Longueur','Longitud','Длина'],
-  'English words':['İngilizce kelime sayısı','Englische Wörter','Mots anglais','Palabras en inglés','Количество английских слов'],
-  'Uppercase':['Büyük harf','Großbuchstaben','Majuscules','Mayúsculas','Заглавные буквы'],
-  'Lowercase':['Küçük harf','Kleinbuchstaben','Minuscules','Minúsculas','Строчные буквы'],
-  'Digits':['Rakamlar','Ziffern','Chiffres','Dígitos','Цифры'],
-  'Symbols':['Simgeler','Sonderzeichen','Symboles','Símbolos','Символы'],
-  'Avoid similar characters':['Benzer karakterleri kullanma','Ähnliche Zeichen vermeiden','Éviter les caractères similaires','Evitar caracteres similares','Исключить похожие символы'],
-  'Exclude characters':['Hariç tutulacak karakterler','Zeichen ausschließen','Caractères à exclure','Excluir caracteres','Исключить символы'],
-  'Choose at least one character type.':['En az bir karakter türü seçin.','Mindestens einen Zeichentyp auswählen.','Choisissez au moins un type de caractère.','Elige al menos un tipo de carácter.','Выберите хотя бы один тип символов.'],
-  'Exclusions remove an entire selected character type.':['Seçilen bir türün tüm karakterleri hariç tutuldu.','Ein ausgewählter Zeichentyp ist vollständig ausgeschlossen.','Un type de caractère sélectionné est entièrement exclu.','Se ha excluido por completo un tipo de carácter seleccionado.','Исключены все символы одного из выбранных типов.'],
-  'Separator':['Ayırıcı','Trennzeichen','Séparateur','Separador','Разделитель'],
-  'Space':['Boşluk','Leerzeichen','Espace','Espacio','Пробел'],
-  'None':['Yok','Keins','Aucun','Ninguno','Нет'],
-  'Capitalize each word':['Her kelimeye büyük harfle başla','Jedes Wort großschreiben','Mettre une majuscule à chaque mot','Usar mayúscula inicial en cada palabra','Каждое слово с заглавной буквы'],
-  'Use PINs only where attempts are limited.':['PIN’i yalnızca deneme sayısı sınırlıysa kullanın.','PINs nur bei begrenzten Eingabeversuchen verwenden.','Utilisez un code PIN uniquement si le nombre d’essais est limité.','Usa un PIN solo si hay un límite de intentos.','Используйте ПИН-коды только там, где число попыток ограничено.'],
-  'Weak':['Zayıf','Schwach','Faible','Débil','Слабый'],
-  'Moderate':['Orta','Mittel','Moyenne','Media','Средний'],
-  'Strong':['Güçlü','Stark','Élevée','Fuerte','Надёжный'],
-  'Very strong':['Çok güçlü','Sehr stark','Très élevée','Muy fuerte','Очень надёжный'],
-  '{bits} bits of entropy':['{bits} bit entropi','{bits} Bit Entropie','{bits} bits d’entropie','{bits} bits de entropía','Энтропия: {bits} бит'],
-  'Secure generation unavailable.':['Güvenli üretim kullanılamıyor.','Sichere Generierung nicht verfügbar.','Génération sécurisée indisponible.','La generación segura no está disponible.','Безопасная генерация недоступна.'],
-});
+const t = translator(messages);
 
 export function render({root, copy, ui:{el, button}}) {
   const page = el('div', 'generator stack');

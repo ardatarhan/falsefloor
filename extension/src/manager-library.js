@@ -1,64 +1,10 @@
 import {translator, locale} from './i18n.js';
 import {base64ToBytes, bytesToBase64} from './crypto.js';
-import popup from './popup-static-messages.js';
-import vault from './vault-messages.js';
 import {icon, logo} from './manager-art.js';
 import {assess} from './health.js';
+import messages from './messages.js';
 
-const t = translator({
-  ...popup, ...vault,
-  'All entries': ['Tüm kayıtlar','Alle Einträge','Toutes les entrées','Todas las entradas','Все записи'],
-  'Filters': ['Filtreler','Filter','Filtres','Filtros','Фильтры'],
-  'Password health': ['Parola sağlığı','Passwortzustand','Santé du mot de passe','Salud de la contraseña','Состояние пароля'],
-  'Reused': ['Tekrarlanmış','Mehrfach verwendet','Réutilisé','Reutilizada','Повторяется'],
-  'Last edited': ['Son düzenleme','Zuletzt bearbeitet','Dernière modification','Última edición','Последнее изменение'],
-  'All types': ['Tüm türler','Alle Typen','Tous les types','Todos los tipos','Все типы'],
-  'Cards': ['Kartlar','Karten','Cartes','Tarjetas','Карты'],
-  'Identities': ['Kimlikler','Identitäten','Identités','Identidades','Личные данные'],
-  'Files': ['Dosyalar','Dateien','Fichiers','Archivos','Файлы'],
-  'Title': ['Başlık','Titel','Titre','Título','Название'],
-  'Username': ['Kullanıcı adı','Benutzername','Identifiant','Usuario','Имя пользователя'],
-  'Website': ['Web sitesi','Website','Site web','Sitio web','Сайт'],
-  'Cardholder': ['Kart sahibi','Karteninhaber','Titulaire','Titular','Владелец карты'],
-  'Card number': ['Kart numarası','Kartennummer','Numéro de carte','Número de tarjeta','Номер карты'],
-  'Expiry': ['Son kullanma tarihi','Gültig bis','Expiration','Caducidad','Срок действия'],
-  'Security code': ['Güvenlik kodu','Prüfnummer','Cryptogramme','Código de seguridad','Код безопасности'],
-  'Name': ['Ad','Name','Nom','Nombre','Имя'],
-  'Email': ['E-posta','E-Mail','E-mail','Correo electrónico','Электронная почта'],
-  'Phone': ['Telefon','Telefon','Téléphone','Teléfono','Телефон'],
-  'Address': ['Adres','Adresse','Adresse','Dirección','Адрес'],
-  'ID number': ['Kimlik numarası','Ausweisnummer','Numéro de pièce d’identité','Número de documento','Номер документа'],
-  'Attachment (16 MiB max.)': ['Ek (en fazla 16 MiB)','Anhang (max. 16 MiB)','Pièce jointe (16 Mio max.)','Adjunto (máx. 16 MiB)','Вложение (до 16 МиБ)'],
-  'Cannot read this file.': ['Bu dosya okunamıyor.','Datei nicht lesbar.','Lecture du fichier impossible.','No se puede leer el archivo.','Не удалось прочитать файл.'],
-  'Download': ['İndir','Herunterladen','Télécharger','Descargar','Скачать'],
-  'Favorite': ['Favori','Favorit','Favori','Favorito','Избранное'],
-  'Favorites': ['Favoriler','Favoriten','Favoris','Favoritos','Избранное'],
-  'Folder': ['Klasör','Ordner','Dossier','Carpeta','Папка'],
-  'All folders': ['Tüm klasörler','Alle Ordner','Tous les dossiers','Todas las carpetas','Все папки'],
-  'Tags (comma-separated)': ['Etiketler (virgülle ayırın)','Tags (kommagetrennt)','Étiquettes (séparées par des virgules)','Etiquetas (separadas por comas)','Метки (через запятую)'],
-  'All tags': ['Tüm etiketler','Alle Tags','Toutes les étiquettes','Todas las etiquetas','Все метки'],
-  'Sort by': ['Sıralama','Sortieren nach','Trier par','Ordenar por','Сортировка'],
-  'Recently updated': ['Son güncellenenler','Zuletzt geändert','Modifications récentes','Últimos cambios','Недавно изменённые'],
-  'Newest first': ['Önce en yeniler','Neueste zuerst','Plus récents en premier','Más recientes primero','Сначала новые'],
-  'Clear filters': ['Filtreleri temizle','Filter löschen','Effacer les filtres','Quitar filtros','Сбросить фильтры'],
-  'Previous': ['Önceki','Zurück','Précédent','Anterior','Назад'],
-  'Next': ['Sonraki','Weiter','Suivant','Siguiente','Далее'],
-  'Select an entry': ['Bir kayıt seçin','Eintrag auswählen','Sélectionnez une entrée','Selecciona una entrada','Выберите запись'],
-  'Show': ['Göster','Anzeigen','Afficher','Mostrar','Показать'],
-  'Hide': ['Gizle','Verbergen','Masquer','Ocultar','Скрыть'],
-  'Move to trash?': ['Çöpe taşınsın mı?','In den Papierkorb verschieben?','Mettre à la corbeille ?','¿Mover a la papelera?','Переместить в корзину?'],
-  'Require Touch ID': ['Touch ID iste','Touch ID verlangen','Exiger Touch ID','Exigir Touch ID','Требовать Touch ID'],
-  'Unlock with Touch ID': ['Touch ID ile aç','Mit Touch ID entsperren','Déverrouiller avec Touch ID','Desbloquear con Touch ID','Разблокировать с Touch ID'],
-  'Password history': ['Parola geçmişi','Passwortverlauf','Historique des mots de passe','Historial de contraseñas','История паролей'],
-  'Restore this password?': ['Bu parola geri yüklensin mi?','Dieses Passwort wiederherstellen?','Restaurer ce mot de passe ?','¿Restaurar esta contraseña?','Восстановить этот пароль?'],
-  'Change reminder': ['Parola değiştirme hatırlatıcısı','Erinnerung an Passwortwechsel','Rappel de changement','Recordatorio de cambio','Напоминание о смене пароля'],
-  'Days': ['Gün','Tage','Jours','Días','Дней'],
-  'Every {n} days': ['{n} günde bir','Alle {n} Tage','Tous les {n} jours','Cada {n} días','Каждые {n} дн.'],
-  'Recovery codes': ['Kurtarma kodları','Wiederherstellungscodes','Codes de récupération','Códigos de recuperación','Коды восстановления'],
-  'One code per line': ['Her satıra bir kod','Ein Code pro Zeile','Un code par ligne','Un código por línea','По одному коду в строке'],
-  'Mark as used': ['Kullanıldı olarak işaretle','Als verwendet markieren','Marquer comme utilisé','Marcar como usado','Отметить использованным'],
-  'Remove this used code?': ['Kullanılan kod kaldırılsın mı?','Verwendeten Code entfernen?','Retirer ce code utilisé ?','¿Eliminar este código usado?','Удалить использованный код?'],
-});
+const t = translator(messages);
 
 export function libraryLinks() {
   return [

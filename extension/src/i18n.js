@@ -45,12 +45,20 @@ export async function setLanguage(value, api = extension()) {
   return applyLanguage(value, api);
 }
 
+function translateAt(messages, index, key, values) {
+  const text = index >= 0 && Object.hasOwn(messages, key) ? messages[key][index] : key;
+  if (!values) return text;
+  return text.replace(/\{(\w+)\}/g, (token, name) => Object.hasOwn(values, name) ? String(values[name]) : token);
+}
+
 export function translator(messages) {
-  return (key, values) => {
-    const text = column >= 0 && Object.hasOwn(messages, key) ? messages[key][column] : key;
-    if (!values) return text;
-    return text.replace(/\{(\w+)\}/g, (token, name) => Object.hasOwn(values, name) ? String(values[name]) : token);
-  };
+  return (key, values) => translateAt(messages, column, key, values);
+}
+
+// Explicit language lookup for the background worker, which has no shared UI column.
+export function translatorFor(messages, language) {
+  const index = languages.indexOf(language);
+  return (key, values) => translateAt(messages, index, key, values);
 }
 
 // Capture only initial markup. Never scan vault records, form values or injected DOM.

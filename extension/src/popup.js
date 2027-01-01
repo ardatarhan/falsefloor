@@ -1,9 +1,8 @@
 import { makeSiteIcon } from './brand-icons.js';
 import { initLanguage, locale, setLanguage, translatePage, translator } from './i18n.js';
 import { translateError } from './errors.js';
-import staticMessages from './popup-static-messages.js';
-import vaultMessages from './vault-messages.js';
-import settingsMessages from './settings-messages.js';
+import { createFormField } from './form-field.js';
+import messages from './messages.js';
 import {
   closeFloating,
   initWidgets,
@@ -17,11 +16,9 @@ import { api } from './storage.js';
 import { downloadVault, uploadVault } from './vault-transfer.js';
 import { generateTotp, parseOtpAuthUri } from './totp.js';
 
-const t = translator({...staticMessages, ...vaultMessages, ...settingsMessages,
-  'Could not save language.': ['Dil kaydedilemedi.', 'Sprache konnte nicht gespeichert werden.', 'Impossible d’enregistrer la langue.', 'No se pudo guardar el idioma.', 'Не удалось сохранить язык.'],
-});
+const t = translator(messages);
 let languagePreference = await initLanguage();
-const translateMarkup = translatePage(staticMessages);
+const translateMarkup = translatePage(messages);
 
 let vaultData = null;
 let storageInfo = null;
@@ -1163,9 +1160,9 @@ function openManualTotpModal() {
     t('New 2FA Account'),
     (form) => {
       form.append(
-        createFormField(t('Service / Site'), 'issuer', '', 'text', t('e.g. GitHub')),
-        createFormField(t('Account'), 'account', '', 'text', 'user@example.com'),
-        createFormField(t('2FA Secret Key or otpauth:// URI'), 'secret', '', 'text', 'JBSWY3DPEHPK3PXP', true)
+        formField(t('Service / Site'), 'issuer', '', 'text', t('e.g. GitHub')),
+        formField(t('Account'), 'account', '', 'text', 'user@example.com'),
+        formField(t('2FA Secret Key or otpauth:// URI'), 'secret', '', 'text', 'JBSWY3DPEHPK3PXP', true)
       );
     },
     async (form) => {
@@ -1256,22 +1253,7 @@ function closeModal() {
   $('modal-form').textContent = '';
 }
 
-function createFormField(labelText, name, value = '', type = 'text', placeholder = '', required = false) {
-  const wrap = document.createElement('div');
-  wrap.className = 'field';
-  const lbl = document.createElement('label');
-  lbl.textContent = labelText;
-  const el = type === 'textarea' ? document.createElement('textarea') : document.createElement('input');
-  lbl.htmlFor = el.id = `modal-field-${name}`;
-  if (type !== 'textarea') el.type = type;
-  el.name = name;
-  el.value = value || '';
-  el.placeholder = placeholder;
-  el.required = required;
-  el.autocomplete = 'off';
-  wrap.append(lbl, el);
-  return wrap;
-}
+const formField = (...args) => createFormField(...args, t);
 
 function openPasswordModal(existing = null) {
   const defaultTitle = existing?.title || (activeTab?.host ? activeTab.host.split('.')[0] : '');
@@ -1280,11 +1262,11 @@ function openPasswordModal(existing = null) {
     existing ? t('Edit Password') : t('Add Password'),
     (form) => {
       form.append(
-        createFormField(t('Site / Title'), 'title', defaultTitle, 'text', t('e.g. GitHub'), true),
-        createFormField(t('Username / Email'), 'username', existing?.username, 'text', 'user@example.com'),
-        createFormField(t('Password'), 'password', existing?.password, 'text', t('Strong password'), true),
-        createFormField(t('URL (optional)'), 'url', defaultUrl, 'url', 'https://...'),
-        createFormField(t('Notes'), 'notes', existing?.notes, 'textarea', t('Optional notes'))
+        formField(t('Site / Title'), 'title', defaultTitle, 'text', t('e.g. GitHub'), true),
+        formField(t('Username / Email'), 'username', existing?.username, 'text', 'user@example.com'),
+        formField(t('Password'), 'password', existing?.password, 'password', t('Strong password'), true),
+        formField(t('URL (optional)'), 'url', defaultUrl, 'url', 'https://...'),
+        formField(t('Notes'), 'notes', existing?.notes, 'textarea', t('Optional notes'))
       );
       const genBtn = document.createElement('button');
       genBtn.type = 'button';
@@ -1317,8 +1299,8 @@ function openNoteModal(existing = null) {
     existing ? t('Edit Note') : t('New Secure Note'),
     (form) => {
       form.append(
-        createFormField(t('Title'), 'title', existing?.title, 'text', t('e.g. Recovery Codes'), true),
-        createFormField(t('Content'), 'content', existing?.content, 'textarea', t('Secret text...'), true)
+        formField(t('Title'), 'title', existing?.title, 'text', t('e.g. Recovery Codes'), true),
+        formField(t('Content'), 'content', existing?.content, 'textarea', t('Secret text...'), true)
       );
     },
     async (form) => {
@@ -1340,9 +1322,9 @@ function openPasskeyModal() {
     t('New Passkey'),
     (form) => {
       form.append(
-        createFormField(t('Label'), 'title', '', 'text', t('e.g. GitHub'), true),
-        createFormField(t('Domain (RP ID)'), 'rpId', '', 'text', t('e.g. github.com'), true),
-        createFormField(t('Account / Username'), 'userName', '', 'text', 'user@example.com', true)
+        formField(t('Label'), 'title', '', 'text', t('e.g. GitHub'), true),
+        formField(t('Domain (RP ID)'), 'rpId', '', 'text', t('e.g. github.com'), true),
+        formField(t('Account / Username'), 'userName', '', 'text', 'user@example.com', true)
       );
     },
     async (form) => {
@@ -1363,8 +1345,8 @@ function openBookmarkModal() {
     t('New Encrypted Bookmark'),
     (form) => {
       form.append(
-        createFormField(t('Title'), 'title', '', 'text', t('e.g. Private Dashboard'), true),
-        createFormField('URL', 'url', '', 'url', 'https://...', true)
+        formField(t('Title'), 'title', '', 'text', t('e.g. Private Dashboard'), true),
+        formField('URL', 'url', '', 'url', 'https://...', true)
       );
     },
     async (form) => {
@@ -1578,8 +1560,8 @@ function openDeviceBindModal(enable) {
     ? t('There is no recovery key. If this Mac is wiped or lost, the vault file can never be opened. Every unlock will require Touch ID or your Mac password.')
     : t('The vault file will become portable again and can be opened with your password on other computers.');
 
-  const fReal = createFormField(t('Master password'), 'realPass', '', 'password', '••••••••', true);
-  const fDecoy = createFormField(t('Secondary password'), 'decoyPass', '', 'password', '••••••••', true);
+  const fReal = formField(t('Master password'), 'realPass', '', 'password', '••••••••', true);
+  const fDecoy = formField(t('Secondary password'), 'decoyPass', '', 'password', '••••••••', true);
 
   const errBox = document.createElement('div');
   errBox.className = 'error-box hidden';
@@ -1934,18 +1916,18 @@ function openChangePasswordModal() {
   segThumb.className = 'seg-thumb';
   seg.append(btnPrimary, btnSecondary, segThumb);
 
-  const fCur = createFormField(t('Current master password'), 'curPass', '', 'password', '••••••••', true);
-  const fSecondary = createFormField(t('Secondary password'), 'secondaryPass', '', 'password', '••••••••', true);
+  const fCur = formField(t('Current master password'), 'curPass', '', 'password', '••••••••', true);
+  const fSecondary = formField(t('Secondary password'), 'secondaryPass', '', 'password', '••••••••', true);
   const secondary = fSecondary.querySelector('input');
   fSecondary.hidden = secondary.disabled = true;
   fSecondary.classList.add('hidden');
-  const fNew = createFormField(t('New master password'), 'newPass', '', 'password', '••••••••', true);
+  const fNew = formField(t('New master password'), 'newPass', '', 'password', '••••••••', true);
   const sBar = document.createElement('div');
   sBar.className = 'strength-bar';
   sBar.id = 'cp-strength-bar';
   for (let i = 0; i < 4; i++) sBar.appendChild(document.createElement('span'));
   fNew.appendChild(sBar);
-  const fNew2 = createFormField(t('Confirm new password'), 'newPass2', '', 'password', '••••••••', true);
+  const fNew2 = formField(t('Confirm new password'), 'newPass2', '', 'password', '••••••••', true);
 
   const errBox = document.createElement('div');
   errBox.className = 'error-box hidden';
@@ -2208,7 +2190,7 @@ function storageDialog(title, description, label, name, choices, passwords, subm
     select.append(...choices);
     form.append(note, select);
     for (const [field, text] of Object.entries(passwords)) {
-      form.append(createFormField(text, field, '', 'password', '', true));
+      form.append(formField(text, field, '', 'password', '', true));
     }
   }, submit);
   const form = $('modal-form');
@@ -2319,7 +2301,7 @@ $('file-import-input').addEventListener('change', async (e) => {
     return;
   }
   openModal(t('Load encrypted backup'), (form) => {
-    form.append(createFormField(t('Backup password'), 'password', '', 'password', '', true));
+    form.append(formField(t('Backup password'), 'password', '', 'password', '', true));
   }, async (form) => {
     const input = form.elements.password;
     const storage = await currentStorage();

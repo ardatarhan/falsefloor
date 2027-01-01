@@ -1,35 +1,8 @@
 import {locale, translator} from './i18n.js';
+import messages from './messages.js';
 import {icon, logo} from './manager-art.js';
 
-const t = translator({
-  Activity: ['Etkinlik', 'Aktivität', 'Activité', 'Actividad', 'Действия'],
-  Trash: ['Çöp kutusu', 'Papierkorb', 'Corbeille', 'Papelera', 'Корзина'],
-  Passwords: ['Parolalar', 'Passwörter', 'Mots de passe', 'Contraseñas', 'Пароли'],
-  Notes: ['Notlar', 'Notizen', 'Notes', 'Notas', 'Заметки'],
-  Bookmarks: ['Yer imleri', 'Lesezeichen', 'Marque-pages', 'Marcadores', 'Закладки'],
-  Cards: ['Kartlar', 'Karten', 'Cartes', 'Tarjetas', 'Карты'],
-  Identities: ['Kimlikler', 'Identitäten', 'Identités', 'Identidades', 'Удостоверения'],
-  Files: ['Dosyalar', 'Dateien', 'Fichiers', 'Archivos', 'Файлы'],
-  'Item created': ['Öğe oluşturuldu', 'Eintrag erstellt', 'Élément créé', 'Elemento creado', 'Запись создана'],
-  'Item updated': ['Öğe güncellendi', 'Eintrag aktualisiert', 'Élément modifié', 'Elemento actualizado', 'Запись обновлена'],
-  'Moved to trash': ['Çöpe taşındı', 'In den Papierkorb verschoben', 'Mis à la corbeille', 'Enviado a la papelera', 'Перемещено в корзину'],
-  'Item restored': ['Öğe geri yüklendi', 'Eintrag wiederhergestellt', 'Élément restauré', 'Elemento restaurado', 'Запись восстановлена'],
-  'Permanently deleted': ['Kalıcı olarak silindi', 'Endgültig gelöscht', 'Suppression définitive', 'Eliminado definitivamente', 'Удалено навсегда'],
-  'Duplicates merged': ['Yinelenenler birleştirildi', 'Duplikate zusammengeführt', 'Doublons fusionnés', 'Duplicados combinados', 'Дубликаты объединены'],
-  'Settings changed': ['Ayarlar değiştirildi', 'Einstellungen geändert', 'Paramètres modifiés', 'Ajustes modificados', 'Настройки изменены'],
-  'Data imported': ['Veriler içe aktarıldı', 'Daten importiert', 'Données importées', 'Datos importados', 'Данные импортированы'],
-  'Vault unlocked': ['Kasa kilidi açıldı', 'Tresor entsperrt', 'Coffre déverrouillé', 'Bóveda desbloqueada', 'Хранилище разблокировано'],
-  'No activity yet.': ['Henüz etkinlik yok.', 'Noch keine Aktivitäten.', 'Aucune activité pour le moment.', 'Aún no hay actividad.', 'Пока нет событий.'],
-  'Trash is empty.': ['Çöp kutusu boş.', 'Der Papierkorb ist leer.', 'La corbeille est vide.', 'La papelera está vacía.', 'Корзина пуста.'],
-  'Items are permanently deleted after 30 days.': ['Öğeler 30 gün sonra kalıcı olarak silinir.', 'Einträge werden nach 30 Tagen endgültig gelöscht.', 'Les éléments sont définitivement supprimés après 30 jours.', 'Los elementos se eliminan definitivamente después de 30 días.', 'Через 30 дней записи удаляются навсегда.'],
-  'Deleted {date}': ['Silinme: {date}', 'Gelöscht: {date}', 'Supprimé le {date}', 'Eliminado: {date}', 'Удалено: {date}'],
-  'Time left: {duration}': ['Kalan süre: {duration}', 'Verbleibend: {duration}', 'Temps restant : {duration}', 'Tiempo restante: {duration}', 'Осталось: {duration}'],
-  Restore: ['Geri yükle', 'Wiederherstellen', 'Restaurer', 'Restaurar', 'Восстановить'],
-  'Restore this item?': ['Bu öğe geri yüklensin mi?', 'Diesen Eintrag wiederherstellen?', 'Restaurer cet élément ?', '¿Restaurar este elemento?', 'Восстановить запись?'],
-  'Delete forever': ['Kalıcı olarak sil', 'Endgültig löschen', 'Supprimer définitivement', 'Eliminar definitivamente', 'Удалить навсегда'],
-  'Delete this item forever?': ['Bu öğe kalıcı olarak silinsin mi?', 'Diesen Eintrag endgültig löschen?', 'Supprimer définitivement cet élément ?', '¿Eliminar este elemento definitivamente?', 'Удалить запись навсегда?'],
-  'This cannot be undone.': ['Bu işlem geri alınamaz.', 'Dies kann nicht rückgängig gemacht werden.', 'Cette action est irréversible.', 'Esta acción no se puede deshacer.', 'Это действие нельзя отменить.'],
-});
+const t = translator(messages);
 
 export const categories = {
   passwords: 'Passwords', notes: 'Notes', bookmarks: 'Bookmarks', cards: 'Cards', identities: 'Identities', files: 'Files',

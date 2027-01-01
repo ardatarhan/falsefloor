@@ -1,13 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {resolveLanguage, initLanguage, locale, setLanguage, translator} from '../extension/src/i18n.js';
+import {readFileSync} from 'node:fs';
+import {resolveLanguage, initLanguage, locale, setLanguage, translator, translatorFor} from '../extension/src/i18n.js';
 import {translateError} from '../extension/src/errors.js';
-import popup from '../extension/src/popup-static-messages.js';
-import vault from '../extension/src/vault-messages.js';
-import settings from '../extension/src/settings-messages.js';
-import tools from '../extension/src/tools-messages.js';
-import account from '../extension/src/errors-account.js';
-import storage from '../extension/src/errors-vault.js';
+import messages, {overlayKeys} from '../extension/src/messages.js';
 
 test('locale selection accepts supported browser regions and rejects invalid stored preferences', () => {
   assert.equal(resolveLanguage('auto', 'tr-TR'), 'tr');
@@ -38,31 +34,43 @@ test('the preference persists before switching, and failed writes leave the UI u
   assert.equal(locale(),'es');
 });
 
-test('injected prompts read the current preference each time and tolerate a disconnected extension', async () => {
+test('injected prompts request translations on display and tolerate a disconnected extension', async () => {
   await import('../extension/src/overlay-messages.js');
   const get = globalThis.__ffOverlayMessages;
-  for (const [language, label] of Object.entries({tr:'Kaydet',de:'Speichern',fr:'Enregistrer',es:'Guardar',ru:'Сохранить',en:'Save'})) {
-    const t = await get(async () => ({ok:true, language}));
-    assert.equal(t('Save'), label);
-  }
+  const requests = [];
+  const t = await get(async msg => {
+    requests.push(msg);
+    return {ok:true, messages:{Save:'Kaydet', Close:'Kapat'}};
+  });
+  assert.equal(requests[0].type, 'GET_OVERLAY_MESSAGES');
+  assert.equal(t('Save'), 'Kaydet');
+  assert.equal(t('Close'), 'Kapat');
+  assert.equal(t('Unknown label'), 'Unknown label');
+  assert.equal(t('Unknown label', 'fallback'), 'fallback');
+  const rejected = await get(async () => ({ok:false}));
+  assert.equal(rejected('Save'), 'Save');
   const offline = await get(async () => { throw new Error('disconnected'); });
   assert.equal(offline('Save'), 'Save');
 });
 
-test('popup labels have one translation across static markup and dialogs', () => {
-  const keys = [popup,vault,settings].flatMap(Object.keys);
-  assert.equal(new Set(keys).size,keys.length);
-});
-
-test('all locales keep interpolation arguments for every message', () => {
+test('the central catalog covers every overlay label and keeps placeholders in every locale', () => {
   const fields = text => [...text.matchAll(/\{(\w+)\}/g)].map(m=>m[1]).sort();
-  for (const messages of [popup,vault,settings,tools,account,storage]) {
-    for (const [source, translations] of Object.entries(messages)) {
-      assert.equal(translations.length,5,source);
-      for (const text of translations) {
-        assert.ok(text.trim(),source);
-        assert.deepEqual(fields(text),fields(source),`${source} → ${text}`);
-      }
+  for (const key of overlayKeys) assert.ok(Object.hasOwn(messages, key), `missing overlay message: ${key}`);
+  for (const file of ['login-autofill-overlay.js','passkey-bridge.js','screen-qr-overlay.js','totp-autofill-overlay.js']) {
+    const source = readFileSync(new URL(`../extension/src/${file}`, import.meta.url), 'utf8');
+    for (const match of source.matchAll(/\bmsg\(\s*(['"])((?:\\.|(?!\1).)*)\1/g)) {
+      assert.ok(Object.hasOwn(messages, match[2]), `${file} uses unknown translation key: ${match[2]}`);
     }
   }
+  for (const [source, translations] of Object.entries(messages)) {
+    assert.equal(translations.length, 5, source);
+    for (const text of translations) {
+      assert.ok(text.trim(), source);
+      assert.deepEqual(fields(text), fields(source), `${source} → ${text}`);
+    }
+  }
+  const t = translatorFor(messages, 'tr');
+  assert.equal(t('Save'), 'Kaydet');
+  const passkeyPrompt = messages['Choose a saved passkey for {rpId}'][0];
+  assert.equal(t('Choose a saved passkey for {rpId}', {rpId:'github.com'}), passkeyPrompt.replace('{rpId}', 'github.com'));
 });
