@@ -100,6 +100,34 @@ export function parseOtpAuthUri(rawInput) {
   };
 }
 
+export function buildOtpAuthUri(entry = {}) {
+  const issuer = String(entry.issuer ?? '').trim();
+  const account = String(entry.account ?? '').trim();
+  const secret = cleanBase32(entry.secret);
+  base32Decode(secret); // Validate Base32 and minimum secret length
+
+  const digits = Number(entry.digits) === 8 ? 8 : 6;
+  const rawPeriod = Number(entry.period);
+  const period = Number.isFinite(rawPeriod) && rawPeriod > 0
+    ? Math.max(10, Math.min(120, Math.round(rawPeriod)))
+    : 30;
+  const normalized = normalizeAlgorithm(entry.algorithm);
+  const algorithm = normalized === 'SHA-256' ? 'SHA256' : normalized === 'SHA-512' ? 'SHA512' : 'SHA1';
+
+  const label = issuer ? `${issuer}:${account}` : account;
+  const encodedLabel = label
+    .split(':')
+    .map((part) => encodeURIComponent(part))
+    .join(':');
+  const params = new URLSearchParams();
+  params.set('secret', secret);
+  if (issuer) params.set('issuer', issuer);
+  params.set('algorithm', algorithm);
+  params.set('digits', String(digits));
+  params.set('period', String(period));
+  return `otpauth://totp/${encodedLabel}?${params.toString()}`;
+}
+
 export async function generateTotp(entry, nowMs = Date.now()) {
   const period = Math.max(10, Number(entry?.period) || 30);
   const digits = Number(entry?.digits) === 8 ? 8 : 6;
