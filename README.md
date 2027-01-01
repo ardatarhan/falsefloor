@@ -5,9 +5,9 @@
 <h1 align="center">Falsefloor</h1>
 
 <p align="center">
-  <strong>2.1.0 · Titanium Edition</strong><br>
-  <a href="https://github.com/ardatarhan/falsefloor/releases/download/v2.1.0/falsefloor-2.1.0-signed.xpi">Download for Firefox (Mozilla-signed)</a> ·
-  <a href="https://github.com/ardatarhan/falsefloor/releases/tag/v2.1.0">Release notes</a> ·
+  <strong>2.1.1 · Titanium Edition</strong><br>
+  <a href="https://github.com/ardatarhan/falsefloor/releases/download/v2.1.1/falsefloor-2.1.1-signed.xpi">Download for Firefox (Mozilla-signed)</a> ·
+  <a href="https://github.com/ardatarhan/falsefloor/releases/tag/v2.1.1">Release notes</a> ·
   <a href="#quick-start">Build from source</a>
 </p>
 
@@ -100,7 +100,7 @@ Open the manager with `Alt+Shift+F`. Press `/` to search, then narrow the list b
 
 ## Quick Start
 
-**Updating from 2.0?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.1.0/falsefloor-2.1.0-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Titanium uses the same vault format and Native Host 2.0. No rebuild or host reinstall is needed.
+**Updating from 2.0?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.1.1/falsefloor-2.1.1-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Titanium uses the same vault format and Native Host 2.0. No rebuild or host reinstall is needed.
 
 For a new installation of the signed Firefox release, use the [matching Native Host 2.0 package](https://github.com/ardatarhan/falsefloor/releases/download/v2.0.0/falsefloor-2.0.0-native-host.zip) if you want disk storage. Extract it to a permanent folder and follow [the host instructions](#2-install-the-native-messaging-host-recommended) from that folder. For Chromium or a custom Firefox build, start below.
 

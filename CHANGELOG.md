@@ -2,7 +2,7 @@
 
 All notable changes to Falsefloor are documented in this file.
 
-## [Unreleased]
+## [2.1.1] - 2027-01-02
 
 ### Security
 - Persist only an explicit allowlist of session fields in extension-only `storage.session` and keep a SHA-256 password digest instead of plaintext in the session key cache.
