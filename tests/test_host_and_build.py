@@ -16,7 +16,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def isolated_script(home, script="nullvault_host.py"):
-    for name in ("nullvault_host.py", "nullvault_watchdog.py", "nullvault_txn.py", "nullvault_backups.py", "nullvault_external.py"):
+    for name in ("nullvault_host.py", "nullvault_watchdog.py", "nullvault_txn.py", "nullvault_backups.py", "nullvault_external.py", "nullvault_platform.py"):
         shutil.copyfile(os.path.join(ROOT, "native-host", name), os.path.join(home, name))
     return os.path.join(home, script)
 

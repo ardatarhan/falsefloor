@@ -113,6 +113,11 @@ if (-not [string]::IsNullOrWhiteSpace($ChromeExtensionId)) {
 }
 
 Write-Host ""
+Write-Host "Platform features:" -ForegroundColor Cyan
+Write-Host " - Quick unlock uses the built-in Windows Hello prompt (PIN, fingerprint, or face)."
+Write-Host " - Device binding uses the built-in Microsoft Platform Crypto Provider (TPM 2.0) when present."
+Write-Host "   If this PC has no TPM 2.0, device binding stays disabled with an explicit message."
+Write-Host ""
 Write-Host "Installation complete!" -ForegroundColor Green
 Write-Host "Encrypted vault path: $InstallDir\vault.bin" -ForegroundColor Yellow
 Write-Host "Restart your browser and open Falsefloor."
