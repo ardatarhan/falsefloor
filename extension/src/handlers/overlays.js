@@ -1,7 +1,19 @@
 // Message handlers extracted from the background switch: overlays.
+import {
+  cardMetadata,
+  cardSecret,
+  identityMetadata,
+  identitySecret,
+  isIdentityUrl,
+  isSecureCardUrl,
+} from '../autofill-fields.js';
+
 export function createOverlaysHandlers(ctx) {
   const { PENDING_LOGIN_TTL_MS, createWebAuthnCredential, extractTabHost, generateId, getMatchingLoginsForHost, hostsRelated, isGhostTab, isSecureWebAuthnUrl, isValidRpIdForHost, passkeyMatchesRpId, pendingLoginByTab, persistCurrentSession, scheduleAutoLock, signWebAuthnAssertion } = ctx;
   const handlers = {};
+  const privateTab = (sender) =>
+    Boolean(sender?.tab?.incognito) || (sender?.tab?.id != null && isGhostTab(ctx.session.ghostTabs, sender.tab.id));
+  const senderUrl = (sender) => (typeof sender?.tab?.url === 'string' ? sender.tab.url : '');
   handlers['GET_MATCHING_LOGINS_FOR_TAB'] = async (msg, sender, upload) => {
       if (!ctx.session.unlocked || !ctx.session.data) return { ok: false, entries: [] };
       if (ctx.session.data?.settings?.autoLoginPromptEnabled === false) {
@@ -32,6 +44,44 @@ export function createOverlaysHandlers(ctx) {
         username: found.username || '',
         password: found.password || '',
       };
+  };
+
+  handlers['GET_MATCHING_CARDS_FOR_TAB'] = async (msg, sender, upload) => {
+      if (!ctx.session.unlocked || !ctx.session.data) return { ok: false, entries: [] };
+      if (privateTab(sender) || !isSecureCardUrl(senderUrl(sender))) return { ok: false, entries: [] };
+      const cards = (ctx.session.data.cards || []).filter((card) => card && !card.touchRequired);
+      return { ok: true, entries: cards.map(cardMetadata) };
+  };
+
+  handlers['GET_CARD_SECRET_FOR_TAB'] = async (msg, sender, upload) => {
+      if (!ctx.session.unlocked || !ctx.session.data) return { ok: false, error: 'Vault is locked.' };
+      if (privateTab(sender) || !isSecureCardUrl(senderUrl(sender))) {
+        return { ok: false, error: 'Card autofill requires a secure origin.' };
+      }
+      const found = (ctx.session.data.cards || []).find(
+        (card) => card && !card.touchRequired && card.id === msg.id
+      );
+      if (!found) return { ok: false, error: 'Card not found.' };
+      return { ok: true, ...cardSecret(found) };
+  };
+
+  handlers['GET_MATCHING_IDENTITIES_FOR_TAB'] = async (msg, sender, upload) => {
+      if (!ctx.session.unlocked || !ctx.session.data) return { ok: false, entries: [] };
+      if (privateTab(sender) || !isIdentityUrl(senderUrl(sender))) return { ok: false, entries: [] };
+      const identities = (ctx.session.data.identities || []).filter((item) => item && !item.touchRequired);
+      return { ok: true, entries: identities.map(identityMetadata) };
+  };
+
+  handlers['GET_IDENTITY_SECRET_FOR_TAB'] = async (msg, sender, upload) => {
+      if (!ctx.session.unlocked || !ctx.session.data) return { ok: false, error: 'Vault is locked.' };
+      if (privateTab(sender) || !isIdentityUrl(senderUrl(sender))) {
+        return { ok: false, error: 'Identity autofill requires a web origin.' };
+      }
+      const found = (ctx.session.data.identities || []).find(
+        (item) => item && !item.touchRequired && item.id === msg.id
+      );
+      if (!found) return { ok: false, error: 'Identity not found.' };
+      return { ok: true, ...identitySecret(found) };
   };
 
   handlers['STAGE_PENDING_LOGIN'] = async (msg, sender, upload) => {

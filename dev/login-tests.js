@@ -13,14 +13,19 @@ async function step(name, fn) {
 
 const HOST_ID = 'falsefloor-login-prompt-host';
 
+let matchingCalls = 0;
+let secretCalls = 0;
+let cardMetaCalls = 0;
+let cardSecretCalls = 0;
+let identityMetaCalls = 0;
+let identitySecretCalls = 0;
+let stagedPayload = null;
+let pendingState = null;
+let savedEntries = [
+  { id: 'login-1', title: 'Discord', username: 'alice@example.com', url: 'https://discord.com/login' },
+];
+
 await step('Autofill detection, negative forms, SPA save prompt, and post-redirect update prompt', async () => {
-  let matchingCalls = 0;
-  let secretCalls = 0;
-  let stagedPayload = null;
-  let pendingState = null;
-  let savedEntries = [
-    { id: 'login-1', title: 'Discord', username: 'alice@example.com', url: 'https://discord.com/login' },
-  ];
 
   window.chrome = {
     runtime: {
@@ -35,6 +40,18 @@ await step('Autofill detection, negative forms, SPA save prompt, and post-redire
         } else if (msg.type === 'GET_LOGIN_SECRET_FOR_TAB') {
           secretCalls++;
           cb({ ok: true, username: 'alice@example.com', password: 'super-secret-password' });
+        } else if (msg.type === 'GET_MATCHING_CARDS_FOR_TAB') {
+          cardMetaCalls++;
+          cb({ ok: true, entries: [{ id: 'card-1', title: 'Visa', holder: 'Alice Example', last4: '1234', expiry: '12/30' }] });
+        } else if (msg.type === 'GET_CARD_SECRET_FOR_TAB') {
+          cardSecretCalls++;
+          cb({ ok: false, error: 'Secret fetched too early.' });
+        } else if (msg.type === 'GET_MATCHING_IDENTITIES_FOR_TAB') {
+          identityMetaCalls++;
+          cb({ ok: true, entries: [{ id: 'identity-1', title: 'Home', name: 'Alice Example' }] });
+        } else if (msg.type === 'GET_IDENTITY_SECRET_FOR_TAB') {
+          identitySecretCalls++;
+          cb({ ok: false, error: 'Secret fetched too early.' });
         } else if (msg.type === 'STAGE_PENDING_LOGIN') {
           stagedPayload = { username: msg.username, password: msg.password, title: msg.title };
           pendingState = {
@@ -77,8 +94,9 @@ await step('Autofill detection, negative forms, SPA save prompt, and post-redire
   await new Promise((r) => setTimeout(r, 380));
   check('Search bar alone does NOT trigger login overlay', !document.getElementById(HOST_ID));
 
-  // 2. Negative check: signup form (2 password fields) must NOT trigger autofill card
+  // 2. Signup form gets a local strong-password suggestion card, never login autofill.
   stage.textContent = '';
+  const matchingBeforeSignup = matchingCalls;
   const signupForm = document.createElement('form');
   const suEmail = document.createElement('input');
   suEmail.type = 'email';
@@ -92,7 +110,17 @@ await step('Autofill detection, negative forms, SPA save prompt, and post-redire
   stage.appendChild(signupForm);
 
   await new Promise((r) => setTimeout(r, 420));
-  check('Signup form (2 password inputs) does NOT trigger autofill overlay', !document.getElementById(HOST_ID));
+  const signupHost = document.getElementById(HOST_ID);
+  check(
+    'Signup form shows local strong-password suggestion card in closed Shadow DOM',
+    Boolean(signupHost) && signupHost.shadowRoot === null,
+    `host=${Boolean(signupHost)}`
+  );
+  check(
+    'Signup suggestion does not request saved logins or password secrets',
+    matchingCalls === matchingBeforeSignup && secretCalls === 0,
+    `matchingCalls=${matchingCalls} (before ${matchingBeforeSignup}), secretCalls=${secretCalls}`
+  );
 
   // 3. Positive check: standard login form triggers autofill card without fetching secret
   stage.textContent = '';
@@ -163,6 +191,104 @@ await step('Autofill detection, negative forms, SPA save prompt, and post-redire
   const updateHost = document.getElementById(HOST_ID);
   check('Post-redirect dashboard automatically shows pending Update password card', Boolean(updateHost) && updateHost.shadowRoot === null);
 });
+
+await step('Card and identity prompts request metadata only and never fetch secrets before Fill click', async () => {
+  const stage = document.getElementById('stage');
+  savedEntries = [];
+  pendingState = null;
+  document.getElementById(HOST_ID)?.remove();
+  window.__ffLoginWatcherActive = false;
+  stage.textContent = '';
+
+  const cardForm = document.createElement('form');
+  const cardNumber = document.createElement('input');
+  cardNumber.name = 'cardnumber';
+  cardNumber.placeholder = 'Card number';
+  cardNumber.autocomplete = 'cc-number';
+  const cardExpiry = document.createElement('input');
+  cardExpiry.name = 'expiry';
+  cardExpiry.placeholder = 'MM/YY';
+  cardExpiry.autocomplete = 'cc-exp';
+  const cardCvc = document.createElement('input');
+  cardCvc.name = 'cvc';
+  cardCvc.placeholder = 'CVC';
+  cardCvc.autocomplete = 'cc-csc';
+  cardForm.append(cardNumber, cardExpiry, cardCvc);
+  stage.appendChild(cardForm);
+
+  await new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = '/extension/src/login-autofill-overlay.js?recheck=2';
+    sc.onload = resolve;
+    sc.onerror = reject;
+    document.head.appendChild(sc);
+  });
+
+  await new Promise((r) => setTimeout(r, 420));
+  const cardHost = document.getElementById(HOST_ID);
+  check(
+    'Card payment form triggers card autofill card from metadata',
+    Boolean(cardHost) && cardMetaCalls > 0 && cardHost.shadowRoot === null,
+    `host=${Boolean(cardHost)}, cardMetaCalls=${cardMetaCalls}`
+  );
+  check(
+    'Card secret is NEVER fetched before explicit Fill click',
+    cardSecretCalls === 0,
+    `cardSecretCalls=${cardSecretCalls}`
+  );
+
+  // Replace with an identity/address form: card prompt must be replaced by identity prompt.
+  stage.textContent = '';
+  const identityForm = document.createElement('form');
+  const fullName = document.createElement('input');
+  fullName.name = 'fullname';
+  fullName.placeholder = 'Full name';
+  fullName.autocomplete = 'name';
+  const email = document.createElement('input');
+  email.type = 'email';
+  email.name = 'email';
+  email.placeholder = 'Email';
+  email.autocomplete = 'email';
+  const address = document.createElement('textarea');
+  address.name = 'address';
+  address.placeholder = 'Street address';
+  address.autocomplete = 'street-address';
+  identityForm.append(fullName, email, address);
+  stage.appendChild(identityForm);
+
+  await new Promise((r) => setTimeout(r, 420));
+  const identityHost = document.getElementById(HOST_ID);
+  check(
+    'Address + contact form triggers identity autofill card from metadata',
+    Boolean(identityHost) && identityMetaCalls > 0 && identityHost.shadowRoot === null,
+    `host=${Boolean(identityHost)}, identityMetaCalls=${identityMetaCalls}`
+  );
+  check(
+    'Identity secret is NEVER fetched before explicit Fill click',
+    identitySecretCalls === 0,
+    `identitySecretCalls=${identitySecretCalls}`
+  );
+
+  // Negative: a login form with a password field must not trigger identity/card prompts.
+  stage.textContent = '';
+  const loginForm = document.createElement('form');
+  const loginEmail = document.createElement('input');
+  loginEmail.type = 'email';
+  loginEmail.placeholder = 'Email';
+  const loginPassword = document.createElement('input');
+  loginPassword.type = 'password';
+  loginPassword.placeholder = 'Password';
+  loginForm.append(loginEmail, loginPassword);
+  stage.appendChild(loginForm);
+
+  await new Promise((r) => setTimeout(r, 420));
+  check(
+    'Password login form does not trigger identity prompt',
+    identityMetaCalls === 1 && cardMetaCalls === 1,
+    `identityMetaCalls=${identityMetaCalls}, cardMetaCalls=${cardMetaCalls}`
+  );
+});
+
 
 const out = document.getElementById('out');
 const passed = results.filter((r) => r.ok).length;
