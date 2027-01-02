@@ -7,6 +7,7 @@ import {
   createContainer,
   decryptSlot,
   generateId,
+  generatePassword,
   KDF_PBKDF2,
   KdfUnavailableError,
   openContainer,
@@ -38,6 +39,7 @@ import {
   saveContainer,
   saveMeta,
   scanQrViaNative,
+  sendHostCommand,
   unlockWithBiometric,
   unlockWithBiometricAndDevice,
 } from './storage.js';
@@ -62,9 +64,12 @@ import { readLanguage, translatorFor } from './i18n.js';
 import { serializeSessionForRam } from './session-ram.js';
 import messages, { overlayKeys } from './messages.js';
 import { managerRequest, popupData, popupPasswords } from './manager-service.js';
-import { preparePatch } from './records.js';
+import { managerPatch, preparePatch } from './records.js';
 import { registerTransfers } from './vault-transfer.js';
 import { createMessageDispatcher } from './message-router.js';
+import { decryptShareItem, encryptShareItem } from './share.js';
+import { exportVaultFiles } from './export.js';
+import { SEARCH_FIELDS, searchVault } from './search.js';
 
 const AUTOLOCK_ALARM = 'nullvault_autolock';
 const SYNC_ALARM = 'nullvault_live_sync';
@@ -167,7 +172,61 @@ const FAST_OVERLAY_MESSAGES = new Set([
   'WEBAUTHN_PREFLIGHT',
   'GET_MATCHING_TOTP_FOR_TAB',
   'GET_TOTP_CODE',
+  'GET_MATCHING_CARDS_FOR_TAB',
+  'GET_CARD_SECRET_FOR_TAB',
+  'GET_MATCHING_IDENTITIES_FOR_TAB',
+  'GET_IDENTITY_SECRET_FOR_TAB',
 ]);
+
+function clipboardClearSeconds() {
+  const raw = Number(session.data?.settings?.clipboardClearSeconds);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(5, raw) : 20;
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function writeSystemClipboard(text) {
+  const fingerprint = await sha256Hex(text);
+  try {
+    const res = await sendHostCommand({
+      cmd: 'clipboard_write',
+      text,
+      fingerprint,
+      expiresAt: Date.now() + clipboardClearSeconds() * 1000,
+    });
+    if (res && typeof res === 'object' && res.ok === false) return false;
+    return Boolean(res && typeof res === 'object');
+  } catch {
+    return false;
+  }
+}
+
+async function armClipboardFingerprint(fingerprint) {
+  if (!/^[a-f0-9]{64}$/.test(String(fingerprint || ''))) return false;
+  try {
+    const res = await sendHostCommand({
+      cmd: 'clipboard_arm',
+      fingerprint,
+      expiresAt: Date.now() + clipboardClearSeconds() * 1000,
+    });
+    if (res && typeof res === 'object' && res.ok === false) return false;
+    return Boolean(res && typeof res === 'object');
+  } catch {
+    return false;
+  }
+}
+
+async function clearSystemClipboard() {
+  try {
+    await sendHostCommand({ cmd: 'clipboard_clear', force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function restrictSessionStorage() {
   if (!api.storage?.session || typeof api.storage.session.setAccessLevel !== 'function') return;
@@ -241,6 +300,7 @@ async function hydrateSession() {
 }
 
 async function clearSession() {
+  await clearSystemClipboard();
   clearKeyCache();
   recentScannedTotpIds.clear();
   pendingLoginByTab.clear();
@@ -904,6 +964,9 @@ async function lockVaultSafely() {
     clearTimeout(persistTimer);
     persistTimer = null;
     lockWarning = null;
+    // Clear the native clipboard arm immediately while expiresAt may still be
+    // in the future; never waits for the capture/persist work below.
+    await clearSystemClipboard();
     try {
       await burnAllGhostTabs();
       if (session.slot === 'real') {
@@ -1104,6 +1167,7 @@ if (api.windows && api.windows.onRemoved) {
 // --- data was NOT captured into the vault; deleting it would destroy the only copy.
 if (api.runtime && api.runtime.onStartup) {
   api.runtime.onStartup.addListener(async () => {
+    ensureContextMenus();
     await ensureSessionHydrated();
     if (session.unlocked) await clearSession();
     await scheduleDailyBackup();
@@ -1439,7 +1503,425 @@ async function scheduleDailyBackup() {
   await dailyBackup();
 }
 
-api.runtime.onInstalled?.addListener(scheduleDailyBackup);
+api.runtime.onInstalled?.addListener(async () => {
+  ensureContextMenus();
+  await scheduleDailyBackup();
+});
+
+// --- Quick access: context menus, clipboard helper and omnibox ---
+const CONTEXT_MENUS = [
+  { id: 'ff-fill-login', title: 'Falsefloor: Fill saved login', contexts: ['page', 'frame'] },
+  { id: 'ff-generate-password', title: 'Falsefloor: Generate & fill password', contexts: ['editable'] },
+  { id: 'ff-fill-totp', title: 'Falsefloor: Fill & copy 2FA code', contexts: ['editable'] },
+];
+
+function ensureContextMenus() {
+  if (!api.contextMenus?.create || !api.contextMenus?.removeAll) return;
+  try {
+    const creation = api.contextMenus.removeAll();
+    const createAll = () => {
+      for (const item of CONTEXT_MENUS) {
+        try {
+          const created = api.contextMenus.create(item, () => { void api.runtime?.lastError; });
+          if (created && typeof created.catch === 'function') created.catch(() => {});
+        } catch {
+          // Ignore duplicate or unavailable menu errors.
+        }
+      }
+    };
+    if (creation && typeof creation.then === 'function') creation.then(createAll, createAll);
+    else createAll();
+  } catch {
+    // Ignore.
+  }
+}
+
+ensureContextMenus();
+
+function isInsecureHttpUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === 'http:') return !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname.toLowerCase());
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function managerUrl(route = '') {
+  return api.runtime.getURL('src/manager.html') + route;
+}
+
+async function openQuickFallback(route = '#library') {
+  try {
+    if (typeof api.action?.openPopup === 'function') {
+      await api.action.openPopup();
+      return;
+    }
+  } catch {
+    // Fall back to opening the manager when the popup cannot be opened.
+  }
+  try {
+    await api.tabs?.create?.({ url: managerUrl(route) });
+  } catch {
+    // Ignore.
+  }
+}
+
+async function activeWebTab() {
+  try {
+    const tabs = await api.tabs?.query?.({ active: true, currentWindow: true });
+    const tab = tabs?.[0];
+    if (!tab || !tab.id || tab.incognito || !/^https?:\/\//i.test(tab.url || '')) return null;
+    return tab;
+  } catch {
+    return null;
+  }
+}
+
+// Runs inside the active tab only after an explicit user action.
+async function copyTextForUser(text) {
+  if (typeof text !== 'string' || !text) return false;
+  if (await writeSystemClipboard(text)) return true;
+  try {
+    const tab = await activeWebTab();
+    if (!tab || !api.scripting || typeof api.scripting.executeScript !== 'function') return false;
+    const results = await api.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (value) => {
+        try {
+          const area = document.createElement('textarea');
+          area.value = value;
+          area.setAttribute('readonly', '');
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.documentElement.append(area);
+          area.select();
+          const ok = document.execCommand('copy');
+          area.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      },
+      args: [text],
+    });
+    return Boolean(results?.[0]?.result);
+  } catch {
+    return false;
+  }
+}
+
+function fillLoginFields(username, password) {
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const setNativeValue = (el, val) => {
+    const proto = Object.getPrototypeOf(el);
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value') ||
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    if (desc && desc.set) desc.set.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+  const inputs = Array.from(document.querySelectorAll('input')).filter(isVisible);
+  const passInput = inputs.find((el) => el.type === 'password');
+  let userInput = null;
+  const userCandidates = inputs.filter((el) => {
+    if (el === passInput) return false;
+    const t = (el.type || 'text').toLowerCase();
+    if (!['text', 'email', 'tel', ''].includes(t)) return false;
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const hint = `${el.name || ''} ${el.id || ''} ${el.autocomplete || ''} ${el.placeholder || ''}`.toLowerCase();
+    if (role === 'searchbox' || /\b(q|query|search|ara|arama)\b/.test(hint)) return false;
+    if (passInput) return true;
+    return t === 'email' || el.autocomplete === 'username' ||
+      /user|mail|login|account|eposta|e-posta|hesap|identifier/.test(hint);
+  });
+  if (passInput) {
+    const passIdx = inputs.indexOf(passInput);
+    const before = userCandidates.filter((el) => inputs.indexOf(el) < passIdx);
+    userInput = before.length > 0 ? before[before.length - 1] : userCandidates[0] || null;
+  } else {
+    userInput = userCandidates[0] || null;
+  }
+  let filledUser = false;
+  let filledPass = false;
+  if (userInput && username) {
+    userInput.focus();
+    setNativeValue(userInput, username);
+    filledUser = true;
+  }
+  if (passInput && password) {
+    passInput.focus();
+    setNativeValue(passInput, password);
+    filledPass = true;
+  }
+  return { filledUser, filledPass };
+}
+
+function fillGeneratedPassword(value) {
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const setValue = (el, val) => {
+    if (el.isContentEditable) {
+      el.focus();
+      el.textContent = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      return true;
+    }
+    if (!isVisible(el)) return false;
+    const proto = Object.getPrototypeOf(el);
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value') ||
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    try {
+      if (desc && desc.set) desc.set.call(el, val);
+      else el.value = val;
+    } catch {
+      return false;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
+  };
+  const active = document.activeElement;
+  const activeEditable = active && (
+    active.isContentEditable ||
+    ((active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') &&
+      !['hidden', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color'].includes(
+        (active.type || 'text').toLowerCase()))
+  );
+  if (activeEditable) return { filled: setValue(active, value) };
+  const inputs = Array.from(document.querySelectorAll('input')).filter(isVisible);
+  const visiblePassword = inputs.filter((el) => el.type === 'password');
+  const target = visiblePassword.find((el) => (el.autocomplete || '').toLowerCase() === 'new-password') ||
+    visiblePassword[0];
+  if (!target) return { filled: false };
+  return { filled: setValue(target, value) };
+}
+
+function fillOtpCode(code) {
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const eligible = (el) => {
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+    if (el.tagName === 'INPUT' && (el.type || 'text').toLowerCase() === 'password') return false;
+    return true;
+  };
+  const looksLikeOtp = (el) => {
+    const hint = `${el.name || ''} ${el.id || ''} ${el.autocomplete || ''} ${el.placeholder || ''} ${el.inputMode || ''}`.toLowerCase();
+    return /one-time-code|\b2fa\b|\botp\b|\bcode\b|verif|totp|numeric/.test(hint);
+  };
+  const setValue = (el, val) => {
+    const proto = Object.getPrototypeOf(el);
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value') ||
+      (el.tagName === 'INPUT' ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') : null) ||
+      (el.tagName === 'TEXTAREA' ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value') : null);
+    try {
+      if (desc && desc.set) desc.set.call(el, val);
+      else el.value = val;
+    } catch {
+      return false;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
+  };
+  const active = document.activeElement;
+  if (eligible(active) && isVisible(active)) {
+    const type = active.tagName === 'INPUT' ? (active.type || 'text').toLowerCase() : 'textarea';
+    if (type !== 'password' && (type === 'text' || type === 'tel' || type === 'number' || type === 'search' || looksLikeOtp(active))) {
+      return { filled: setValue(active, code) };
+    }
+  }
+  const inputs = Array.from(document.querySelectorAll('input')).filter(isVisible);
+  const target = inputs.find((el) => {
+    const type = (el.type || 'text').toLowerCase();
+    if (type === 'password') return false;
+    if ((el.autocomplete || '').toLowerCase() === 'one-time-code') return true;
+    return ['text', 'tel', 'number', 'search'].includes(type) && looksLikeOtp(el);
+  });
+  if (!target) return { filled: false };
+  return { filled: setValue(target, code) };
+}
+
+async function contextMenuFillLogin(tab) {
+  const host = extractTabHost(tab.url);
+  if (!host || isInsecureHttpUrl(tab.url)) {
+    await openQuickFallback('#library');
+    return;
+  }
+  const item = getMatchingLoginsForHost(host)[0];
+  if (!item) {
+    await openQuickFallback('#library');
+    return;
+  }
+  try {
+    await api.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: fillLoginFields,
+      args: [item.username || '', item.password || ''],
+    });
+  } catch {
+    // Ignore restricted pages.
+  }
+}
+
+async function contextMenuGeneratePassword(tab) {
+  const password = generatePassword({ length: 22 });
+  try {
+    await api.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: fillGeneratedPassword,
+      args: [password],
+    });
+  } catch {
+    // Ignore restricted pages.
+  }
+}
+
+async function contextMenuFillTotp(tab) {
+  const host = extractTabHost(tab.url);
+  if (!host || isInsecureHttpUrl(tab.url)) {
+    await openQuickFallback('#library');
+    return;
+  }
+  const item = getMatchingTotpItemsForHost(host)[0];
+  if (!item) {
+    await openQuickFallback('#library');
+    return;
+  }
+  let code;
+  try {
+    code = (await generateTotp(item)).code;
+  } catch {
+    return;
+  }
+  await copyTextForUser(code);
+  try {
+    await api.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: fillOtpCode,
+      args: [code],
+    });
+  } catch {
+    // The code is still copied for manual paste.
+  }
+}
+
+api.contextMenus?.onClicked?.addListener?.((info) => (async () => {
+  const tab = await activeWebTab();
+  if (!tab) return;
+  await ensureSessionHydrated();
+  if (!session.unlocked || !session.data) {
+    await openQuickFallback('#library');
+    return;
+  }
+  recordBrowserActivity();
+  if (info.menuItemId === 'ff-fill-login') await contextMenuFillLogin(tab);
+  else if (info.menuItemId === 'ff-generate-password') await contextMenuGeneratePassword(tab);
+  else if (info.menuItemId === 'ff-fill-totp') await contextMenuFillTotp(tab);
+})().catch(() => {}));
+
+function escapeOmnibox(text) {
+  return String(text).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+  }[ch]));
+}
+
+function openManagerRoute(route) {
+  try {
+    api.tabs?.create?.({ url: managerUrl(route) })?.catch?.(() => {});
+  } catch {
+    // Ignore.
+  }
+}
+
+if (api.omnibox?.onInputChanged) {
+  api.omnibox.onInputChanged.addListener((text, suggest) => {
+    (async () => {
+      await ensureSessionHydrated();
+      const query = String(text || '').trim();
+      const suggestions = [];
+      if (!session.unlocked || !session.data) {
+        suggestions.push({ content: query, description: 'Falsefloor locked — unlock to search' });
+        suggest(suggestions);
+        return;
+      }
+      if (!query) {
+        suggest([]);
+        return;
+      }
+      const rows = searchVault(session.data, query, 12);
+      for (const row of rows) {
+        const title = escapeOmnibox(row.title);
+        const subtitle = escapeOmnibox(row.subtitle || '');
+        suggestions.push({
+          content: `open:${row.field}:${row.id}`,
+          description: `Open · ${title}${subtitle ? ` · ${subtitle}` : ''}`,
+        });
+        if (row.field === 'passwords') {
+          const item = (session.data.passwords || []).find((p) => p && p.id === row.id);
+          if (item && !item.touchRequired && item.username) {
+            suggestions.push({
+              content: `copy:user:${row.id}`,
+              description: `Copy username · ${title} · ${escapeOmnibox(item.username)}`,
+            });
+          }
+        }
+      }
+      suggest(suggestions);
+    })().catch(() => {
+      try { suggest([]); } catch { /* Ignore. */ }
+    });
+  });
+}
+
+if (api.omnibox?.onInputEntered) {
+  api.omnibox.onInputEntered.addListener((text) => {
+    (async () => {
+      await ensureSessionHydrated();
+      const input = String(text || '');
+      const openMatch = /^open:([a-z]+):([A-Za-z0-9_-]{1,128})$/.exec(input);
+      const copyMatch = /^copy:user:([A-Za-z0-9_-]{1,128})$/.exec(input);
+      if (openMatch && SEARCH_FIELDS.includes(openMatch[1])) {
+        openManagerRoute(`#library?field=${encodeURIComponent(openMatch[1])}&id=${encodeURIComponent(openMatch[2])}`);
+        return;
+      }
+      if (copyMatch) {
+        const id = copyMatch[1];
+        const item = (session.data?.passwords || []).find((p) => p && p.id === id);
+        if (session.unlocked && item && !item.touchRequired && item.username) {
+          const copied = await copyTextForUser(item.username);
+          if (copied) return;
+        }
+        openManagerRoute(`#library?field=passwords&id=${encodeURIComponent(id)}`);
+        return;
+      }
+      openManagerRoute(`#library?q=${encodeURIComponent(input.trim())}`);
+    })().catch(() => {});
+  });
+}
 
 // --- Auto-lock, sleep check & periodic live-sync alarm listener ---
 if (api.alarms && api.alarms.onAlarm) {
@@ -1918,9 +2400,12 @@ const messageContext = {
   canGrow,
   captureCookiesIntoVault,
   captureHistoryIntoVault,
+  armClipboardFingerprint,
   clearBiometric,
   clearKeyCache,
   clearSession,
+  clipboardClearSeconds,
+  copyTextForUser,
   createBackup,
   createContainer,
   createDefaultDecoyVaultData,
@@ -1928,12 +2413,15 @@ const messageContext = {
   createWebAuthnCredential,
   dailyBackup,
   decodeQrFromTabScreenshot,
+  decryptShareItem,
   decryptSlot,
   deriveDeviceSecret,
   destination,
   destroyAllContainers,
+  encryptShareItem,
   enrollBiometric,
   exclusiveWrite,
+  exportVaultFiles,
   extractTabHost,
   flattenBookmarks,
   generateId,
@@ -1954,6 +2442,7 @@ const messageContext = {
   loadContainer,
   loadMeta,
   lockVaultSafely,
+  managerPatch,
   managerRequest,
   measureCapacity,
   noteKey,
@@ -1977,7 +2466,9 @@ const messageContext = {
   saveSessionToRam,
   scanQrViaNative,
   scheduleAutoLock,
+  searchVault,
   setBackupPolicy,
+  sha256Hex,
   signWebAuthnAssertion,
   syncLiveBrowserState,
   totpKey,
@@ -1988,6 +2479,7 @@ const messageContext = {
   updateGhostBadgeForTab,
   verifyBoth,
   wipeBrowserTraces,
+  writeSystemClipboard,
 };
 
 const dispatchMessage = createMessageDispatcher(messageContext);

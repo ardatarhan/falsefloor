@@ -858,6 +858,11 @@ const messages = {
   "Save in Falsefloor": ["Falsefloor’a kaydet","In Falsefloor speichern","Enregistrer dans Falsefloor","Guardar en Falsefloor","Сохранить в Falsefloor"],
   "Sign in": ["Giriş yap","Anmelden","Se connecter","Acceder","Войти"],
   "Use browser": ["Tarayıcıyı kullan","Browser nutzen","Via le navigateur","Usar navegador","Через браузер"],
+  "Quick access": ["Hızlı erişim","Schnellzugriff","Accès rapide","Acceso rápido","Быстрый доступ"],
+  "Type to search your vault": ["Aramak için yazın","Zum Suchen tippen","Tapez pour rechercher dans votre coffre","Escribe para buscar en tu bóveda","Введите запрос для поиска"],
+  "Unlock to search your vault.": ["Aramak için kasayı açın.","Zum Suchen den Tresor entsperren.","Déverrouillez pour rechercher dans votre coffre.","Desbloquea para buscar en tu bóveda.","Разблокируйте хранилище, чтобы искать."],
+  "{n} results": ["{n} sonuç","{n} Treffer","{n} résultats","{n} resultados","{n} результатов"],
+  "2FA code": ["2FA kodu","2FA-Code","Code 2FA","Código 2FA","Код 2FA"],
 };
 // Keys the classic overlay scripts can display; the background sends only these translations.
 export const overlayKeys = ["Dismiss","Update","Save","Login","Update saved password?","Save password in Falsefloor?","Username / Email","Optional username","Password","Update password","Save password","Saving...","✓ Updated","✓ Saved","Not now","Fill login","Saved account","Previous account","Next account","✓ Filled","Fill code","Copy","Not found","✓ Copied","Failed","Drag the square over the QR code on screen","Esc • Close","Resize square","Scan QR","Cancel","Scanning...","Vault is locked.","Active tab not found.","No QR code found inside the square.","QR read, but it is not a 2FA (otpauth://totp) code.","Screen QR scan error.","No 2FA QR code found inside the square. Align it directly over the QR code.","✓ Falsefloor 2FA Saved","Copy code","Copy failed","Close","Passkey","Create passkey?","Sign in with passkey","Generate an ES256 passkey inside your encrypted vault.","Choose a saved passkey for {rpId}","Account","ES256 (P-256) · Private key stays in vault","Save in Falsefloor","Sign in","Use browser"];
