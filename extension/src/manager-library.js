@@ -1,8 +1,10 @@
 import {translator, locale} from './i18n.js';
 import {base64ToBytes, bytesToBase64} from './crypto.js';
 import {icon, logo} from './manager-art.js';
-import {assess} from './health.js';
+import { assess } from './health.js';
 import messages from './messages.js';
+import { downloadText, renderShareQr, shareFileContent, shareFileName } from './share-ui.js';
+import { SHARE_TYPES } from './share.js';
 
 const t = translator(messages);
 
@@ -128,6 +130,74 @@ function tool(button, name, label, handler) {
   return node;
 }
 
+function shareItem(ctx, field, item) {
+  const {ui, dialog, request} = ctx;
+  const {el} = ui;
+  const title = item.title || item.issuer || t('(Untitled)');
+  dialog(t('Share encrypted item'), form => {
+    form.append(el('p', 'muted', t('Share one item as an encrypted .ffshare file or offline QR code. The recipient needs this share password.')));
+    ui.field(form, t('Share password'), 'sharePassword', '', 'password', true);
+    ui.field(form, t('Confirm share password'), 'shareConfirm', '', 'password', true);
+  }, t('Create share'), async form => {
+    const password = form.elements.sharePassword.value;
+    if (password !== form.elements.shareConfirm.value) throw new Error(t('Share passwords do not match.'));
+    if (password.trim().length < 4) throw new Error(t('Share password must be at least 4 characters.'));
+    const res = await request('SHARE_ITEM', {field, id: item.id, password});
+    if (!res?.ok || !res.envelope) throw new Error(t('Could not create share file'));
+    form.elements.sharePassword.value = form.elements.shareConfirm.value = '';
+    const envelope = res.envelope;
+    const filename = shareFileName(title);
+    const content = shareFileContent(envelope);
+    const stage = el('div', 'lib-share-qr');
+    renderShareQr(stage, envelope, title).then(rendered => {
+      if (!stage.isConnected) return;
+      if (!rendered) stage.replaceWith(el('p', 'muted', t('QR code unavailable for this item. Download and import the .ffshare file instead.')));
+    });
+    const download = ui.button(t('Download .ffshare'), () => downloadText(filename, content, 'application/json'), 'primary');
+    dialog(t('Encrypted share ready'), body => {
+      body.append(
+        el('p', 'muted', t('Send the .ffshare file or show the QR code. The item stays encrypted until the recipient enters the share password.')),
+        stage,
+        download,
+      );
+    });
+    return false;
+  });
+}
+
+function importShared(ctx) {
+  const {ui, dialog, request, toast} = ctx;
+  const {el} = ui;
+  dialog(t('Import shared item'), form => {
+    const label = el('label', 'manager-field', t('Shared file or QR text'));
+    const file = el('input', '', '');
+    file.type = 'file';
+    file.accept = '.ffshare,.txt,.json';
+    file.name = 'shareFile';
+    file.addEventListener('change', async () => {
+      const selected = file.files?.[0];
+      if (selected) {
+        form.elements.shareText.value = await selected.text();
+        form.elements.sharePassword.focus();
+      }
+    });
+    label.append(file);
+    form.append(label);
+    const text = ui.field(form, t('Shared file or QR text'), 'shareText', '', 'textarea', true);
+    text.placeholder = t('Paste the .ffshare contents or FFS1: QR text');
+    ui.field(form, t('Share password'), 'sharePassword', '', 'password', true);
+  }, t('Import'), async form => {
+    const text = form.elements.shareText.value;
+    const password = form.elements.sharePassword.value;
+    const res = await request('IMPORT_SHARE_ITEM', {text, password});
+    form.elements.shareText.value = '';
+    form.elements.sharePassword.value = '';
+    toast(t('Imported {title}', {title: res?.title || t('(Untitled)')}));
+    await ctx.refresh();
+    return true;
+  });
+}
+
 function detail(ctx, field, item, unlocked = false) {
   const {ui:{el, button}, dialog, change, copy} = ctx;
   const pane = el('section', 'stack lib-detail');
@@ -154,6 +224,9 @@ function detail(ctx, field, item, unlocked = false) {
   }
   const actions = el('div', 'line lib-actions');
   if (unlocked) actions.append(button(t('Hide'), () => pane.replaceWith(detail(ctx, field, {id:item.id, title:item.title, touchRequired:true}))));
+  if (SHARE_TYPES.includes(field) && !item.touchRequired) {
+    actions.append(button(t('Share'), () => shareItem(ctx, field, item)));
+  }
   const favorite = tool(button, 'star', t('Favorite'), () => change('save', {field, item:{...item, favorite:!item.favorite}}));
   favorite.setAttribute('aria-pressed', String(!!item.favorite));
   actions.append(favorite, button(t('Edit'), () => editor(ctx, field, item)), button(t('Delete'), () => {
@@ -295,6 +368,9 @@ export function render(ctx) {
     chooser.hidden = !chooser.hidden;
     add.setAttribute('aria-expanded', String(!chooser.hidden));
   });
+  const importButton = button(t('Import shared item'), () => importShared(ctx));
+  importButton.classList.add('lib-import');
+  importButton.prepend(icon('import'));
   const chooser = el('div', 'line lib-chooser');
   chooser.hidden = true;
   for (const [field,label] of Object.entries(types)) chooser.append(button(t(label), () => {
@@ -302,7 +378,7 @@ export function render(ctx) {
     add.setAttribute('aria-expanded', 'false');
     editor(ctx, field);
   }));
-  top.append(title, filter, add);
+  top.append(title, filter, importButton, add);
   filters.append(type, folder, tag, sort, favorites, reset, count);
   bar.append(top, chooser, filters);
   const body = el('div', 'lib-body');

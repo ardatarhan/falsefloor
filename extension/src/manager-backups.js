@@ -2,12 +2,16 @@ import {translator, locale} from './i18n.js';
 import {icon} from './manager-art.js';
 import messages from './messages.js';
 import {translateError} from './errors.js';
+import { EXPORT_CATEGORIES } from './export.js';
+import { downloadText } from './share-ui.js';
 
 const t = translator(messages);
 const settings = t;
 
 const areas = {passwords:'Passwords', notes:'Notes', bookmarks:'Bookmarks', cards:'Cards',
   identities:'Identities', files:'Attachments', totp:'Authenticator codes', passkeys:'Passkeys'};
+const exportLabels = {passwords:'Passwords', notes:'Notes', bookmarks:'Bookmarks', cards:'Cards',
+  identities:'Identities', totp:'Authenticator codes', passkeys:'Passkeys'};
 const kinds = {added:'Added', changed:'Changed', removed:'Removed'};
 
 function showChanges(el, result, label, {counts, groups}) {
@@ -34,7 +38,7 @@ function showChanges(el, result, label, {counts, groups}) {
   }
 }
 
-export function render({root, status, ui:{el, button, field}, request, toast, dialog}) {
+export function render({root, data, status, ui:{el, button, field}, request, toast, dialog}) {
   const page = el('div', 'backups stack');
   const heading = el('div', 'photo spread backup-hero');
   heading.append(el('h1', '', settings('Backups')));
@@ -58,8 +62,59 @@ export function render({root, status, ui:{el, button, field}, request, toast, di
     t('Reset and panic do not delete external copies. Device-bound copies still need the original device key.')), state);
   const panels = el('div', 'backup-panels');
   panels.append(managed, external);
-  page.append(heading, panels);
+  const plain = el('section', 'panel stack backup-plain');
+  const plainTitle = el('h2', 'line', t('Unencrypted export'));
+  plainTitle.prepend(icon('shield-alert'));
+  const plainButton = button(t('Export CSV/JSON'), () => openPlainExport(), 'primary');
+  plainButton.prepend(icon('file'));
+  plain.append(plainTitle,
+    el('p', 'danger', t('Warning: unencrypted export writes secrets in plain text. Anyone who reads these files can access your accounts.')),
+    el('p', 'muted', t('Choose categories and a format. Your master password is required to confirm.')),
+    plainButton);
+  page.append(heading, panels, plain);
   root.append(page);
+
+  function openPlainExport() {
+    const counts = Object.fromEntries(EXPORT_CATEGORIES.map(category => [category, (data?.[category] || []).length]));
+    dialog(t('Unencrypted export'), form => {
+      form.append(el('p', 'danger', t('Warning: unencrypted export writes secrets in plain text. Anyone who reads these files can access your accounts.')));
+      const categories = el('fieldset', 'backup-categories');
+      categories.append(el('legend', '', t('Categories')));
+      for (const category of EXPORT_CATEGORIES) {
+        const row = el('label', 'lib-check');
+        const input = el('input');
+        input.type = 'checkbox';
+        input.name = 'categories';
+        input.value = category;
+        input.checked = true;
+        row.append(input, el('span', '', `${t(exportLabels[category])} (${counts[category] || 0})`));
+        categories.append(row);
+      }
+      form.append(categories);
+      const format = el('label', 'manager-field', t('Format'));
+      const select = el('select');
+      select.name = 'format';
+      select.append(new Option(t('JSON'), 'json'), new Option(t('CSV'), 'csv'));
+      format.append(select);
+      form.append(format);
+      const password = field(form, t('Master password'), 'masterPassword', '', 'password', true);
+      password.autocomplete = 'off';
+    }, t('Export'), async form => {
+      const categories = [...form.querySelectorAll('input[name="categories"]:checked')].map(input => input.value);
+      if (!categories.length) throw new Error(t('Select at least one category.'));
+      const password = form.elements.masterPassword.value;
+      const format = form.elements.format.value;
+      const pending = request('EXPORT_PLAIN', {password, categories, format});
+      form.elements.masterPassword.value = '';
+      const result = await pending;
+      const files = result?.files || [];
+      for (const file of files) {
+        downloadText(file.filename, file.content, file.mime || 'application/octet-stream');
+      }
+      toast(t('Exported {files} file(s). Skipped {skipped} protected item(s).', {files: files.length, skipped: result?.skipped || 0}));
+      return true;
+    });
+  }
 
   function compare(id, label, otherId) {
     dialog(otherId ? t('Compare') : t('Compare with the open vault'), form => {

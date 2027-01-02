@@ -43,6 +43,12 @@
 .backup-state { border-top: 1px solid var(--line); padding-top: 16px; }
 .backup-state .badge { margin-inline-end: auto; color: var(--muted); background: var(--raised); }
 .backup-state .enabled { color: var(--accent); background: var(--accent-soft); }
+.backup-plain { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.backup-plain h2 svg { color: var(--danger); }
+.backup-plain .danger { font-size: .9rem; }
+.backup-plain > button { align-self: flex-start; }
+.backup-categories { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px 14px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.backup-categories legend { padding-inline: 4px; color: var(--muted); font-size: .85rem; }
 @container (max-width: 760px) {
   .backup-panels { grid-template-columns: minmax(0, 1fr); }
 }

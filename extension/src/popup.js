@@ -14,7 +14,9 @@ import {
 import { base64ToBytes, bytesToBase64, generateId, generatePasskey, generatePassword, validContainerSize } from './crypto.js';
 import { api } from './storage.js';
 import { downloadVault, uploadVault } from './vault-transfer.js';
-import { generateTotp, parseOtpAuthUri } from './totp.js';
+import { buildOtpAuthUri, generateTotp, parseOtpAuthUri } from './totp.js';
+import { renderQrSvg } from './qr.js';
+import { armClipboard, downloadText, renderShareQr, shareFileContent, shareFileName, totpQrFileName } from './share-ui.js';
 
 const t = translator(messages);
 let languagePreference = await initLanguage();
@@ -77,6 +79,23 @@ const ICONS = {
   refresh: [
     ['polyline', { points: '23 4 23 10 17 10' }],
     ['path', { d: 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10' }],
+  ],
+  share: [
+    ['circle', { cx: '18', cy: '5', r: '3' }],
+    ['circle', { cx: '6', cy: '12', r: '3' }],
+    ['circle', { cx: '18', cy: '19', r: '3' }],
+    ['line', { x1: '8.59', y1: '13.51', x2: '15.42', y2: '17.49' }],
+    ['line', { x1: '15.41', y1: '6.51', x2: '8.59', y2: '10.49' }],
+  ],
+  qr: [
+    ['rect', { x: '3', y: '3', width: '7', height: '7', rx: '1' }],
+    ['rect', { x: '14', y: '3', width: '7', height: '7', rx: '1' }],
+    ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1' }],
+    ['path', { d: 'M14 14h3v3h-3zM20 14v3M17 20h4M14 20h.01' }],
+  ],
+  rename: [
+    ['path', { d: 'M12 20h9' }],
+    ['path', { d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z' }],
   ],
 };
 
@@ -197,6 +216,7 @@ function showToast(text, duration = 2600) {
 async function copySecret(text, label = t('Copied')) {
   try {
     await navigator.clipboard.writeText(text);
+    void armClipboard(fp => requestMessage({ type: 'CLIPBOARD_ARM', fingerprint: fp }), text);
     const secs = Number(vaultData?.settings?.clipboardClearSeconds) || 20;
     showToast(t('{label} • clipboard clears in {secs}s', { label, secs }));
     if (clipboardTimer) clearTimeout(clipboardTimer);
@@ -581,6 +601,7 @@ function renderPasswords() {
         flashCopied(btn);
         copySecret(item.password || '', t('Password copied'));
       }),
+      makeIconBtn('share', t('Share encrypted item'), () => openShareModal('passwords', item)),
       makeIconBtn(
         'more',
         t('More actions'),
@@ -658,6 +679,7 @@ function renderNotes() {
         flashCopied(btn);
         copySecret(item.content || '', t('Note copied'));
       }),
+      makeIconBtn('share', t('Share encrypted item'), () => openShareModal('notes', item)),
       makeIconBtn('edit', t('Edit'), () => openNoteModal(item)),
       makeIconBtn(
         'trash',
@@ -722,6 +744,7 @@ function renderBookmarks() {
         flashCopied(btn);
         copySecret(item.url || '', t('URL copied'));
       }),
+      makeIconBtn('share', t('Share encrypted item'), () => openShareModal('bookmarks', item)),
       makeIconBtn(
         'trash',
         t('Delete'),
@@ -981,7 +1004,15 @@ function renderPasskeys() {
     const sub = document.createElement('div');
     sub.className = 'item-sub';
     sub.textContent = `${item.rpId || '—'} • ${item.userName || '—'} • ${item.algorithm || 'ES256'}`;
-    main.append(title, sub);
+    const details = document.createElement('div');
+    details.className = 'item-sub item-meta';
+    const created = Number.isFinite(item.createdAt) && item.createdAt
+      ? new Date(item.createdAt).toLocaleDateString(locale())
+      : '—';
+    const credential = String(item.credentialId || '');
+    const shortCredential = credential ? `${credential.slice(0, 10)}…` : '—';
+    details.textContent = `${t('Created')} ${created} • ${t('Credential ID')} ${shortCredential}`;
+    main.append(title, sub, details);
 
     const actions = document.createElement('div');
     actions.className = 'item-actions';
@@ -994,6 +1025,8 @@ function renderPasskeys() {
         flashCopied(btn);
         copySecret(item.publicKeyPem || '', t('Public Key copied'));
       }),
+      makeIconBtn('rename', t('Rename'), () => openRenamePasskeyModal(item)),
+      makeIconBtn('share', t('Share encrypted item'), () => openShareModal('passkeys', item)),
       makeIconBtn(
         'trash',
         t('Delete'),
@@ -1102,6 +1135,7 @@ function renderTotpList() {
           showToast(t('Could not generate code'));
         }
       }),
+      makeIconBtn('qr', t('Show QR code'), () => openTotpQrModal(item)),
       makeIconBtn(
         'trash',
         t('Delete'),
@@ -1214,7 +1248,7 @@ function renderAll({preserveDrafts = false} = {}) {
 }
 
 // --- Modal helpers ---
-function openModal(title, fieldsHtmlBuilder, onSubmit) {
+function openModal(title, fieldsHtmlBuilder, onSubmit, submitLabel = t('Save')) {
   $('modal-title').textContent = title;
   const form = $('modal-form');
   form.textContent = '';
@@ -1223,7 +1257,7 @@ function openModal(title, fieldsHtmlBuilder, onSubmit) {
   const submitBtn = document.createElement('button');
   submitBtn.type = 'submit';
   submitBtn.className = 'btn btn-primary btn-lg btn-block';
-  submitBtn.textContent = t('Save');
+  submitBtn.textContent = submitLabel;
   form.appendChild(submitBtn);
 
   form.onsubmit = async (e) => {
@@ -1251,6 +1285,120 @@ function closeModal() {
   }
   $('modal-form').onsubmit = null;
   $('modal-form').textContent = '';
+}
+
+function makeNote(text, className = 'row-desc') {
+  const node = document.createElement('p');
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function openTotpQrModal(item) {
+  let uri;
+  try {
+    uri = buildOtpAuthUri(item);
+  } catch {
+    showToast(t('Could not render QR code'));
+    return;
+  }
+  const label = item.issuer || t('2FA');
+  const account = item.account || '';
+  openModal(t('2FA QR code'), form => {
+    const info = document.createElement('div');
+    info.className = 'qr-caption';
+    info.append(makeNote(label, 'qr-title'), makeNote(account, 'qr-account'));
+    const stage = document.createElement('div');
+    stage.className = 'qr-stage';
+    stage.innerHTML = renderQrSvg(uri, { ecc: 'M', margin: 4, moduleSize: 4, title: `${label}${account ? ': ' + account : ''}` });
+    const note = makeNote(t('Offline QR: scan this in your authenticator app. It never leaves this device.'), 'qr-note');
+    form.append(info, stage, note);
+    const download = document.createElement('button');
+    download.type = 'button';
+    download.className = 'btn btn-ghost btn-block';
+    download.textContent = t('Download SVG');
+    download.addEventListener('click', () => {
+      downloadText(totpQrFileName(item), stage.innerHTML, 'image/svg+xml');
+    });
+    form.append(download);
+  }, () => true, t('Close'));
+}
+
+function openShareModal(field, item) {
+  const title = item.title || item.issuer || t('(Untitled)');
+  openModal(t('Encrypted share'), form => {
+    form.append(
+      makeNote(t('Share one item as an encrypted .ffshare file or offline QR code. The recipient needs this share password.'), 'row-desc'),
+      formField(t('Share password'), 'sharePassword', '', 'password', '', true),
+      formField(t('Confirm share password'), 'shareConfirm', '', 'password', '', true),
+    );
+  }, async form => {
+    const password = form.elements.sharePassword.value;
+    if (password !== form.elements.shareConfirm.value) {
+      showToast(t('Share passwords do not match.'));
+      return false;
+    }
+    if (password.trim().length < 4) {
+      showToast(t('Share password must be at least 4 characters.'));
+      return false;
+    }
+    form.elements.sharePassword.value = form.elements.shareConfirm.value = '';
+    const res = await sendMsg({ type: 'SHARE_ITEM', field, id: item.id, password });
+    if (!res.ok || !res.envelope) {
+      showToast(res.error || t('Could not create share file'));
+      return false;
+    }
+    showShareResult(title, res.envelope);
+  }, t('Create share'));
+}
+
+function showShareResult(title, envelope) {
+  const filename = shareFileName(title);
+  const content = shareFileContent(envelope);
+  closeModal();
+  openModal(t('Encrypted share ready'), form => {
+    form.append(makeNote(t('Send the .ffshare file or show the QR code. The item stays encrypted until the recipient enters the share password.'), 'row-desc'));
+    const stage = document.createElement('div');
+    stage.className = 'qr-stage';
+    form.append(stage);
+    renderShareQr(stage, envelope, title).then(rendered => {
+      if (!stage.isConnected) return;
+      if (!rendered) stage.replaceWith(makeNote(t('QR code unavailable for this item. Download and import the .ffshare file instead.'), 'qr-note'));
+    });
+    const download = document.createElement('button');
+    download.type = 'button';
+    download.className = 'btn btn-primary btn-block';
+    download.textContent = t('Download .ffshare');
+    download.addEventListener('click', () => downloadText(filename, content, 'application/json'));
+    form.append(download);
+  }, () => true, t('Close'));
+}
+
+function openRenamePasskeyModal(item) {
+  openModal(t('Rename passkey'), form => {
+    const label = document.createElement('div');
+    label.className = 'field';
+    const heading = document.createElement('label');
+    heading.textContent = t('Label');
+    heading.htmlFor = 'modal-field-passkey-title';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.id = 'modal-field-passkey-title';
+    input.name = 'title';
+    input.required = true;
+    input.autocomplete = 'off';
+    input.value = item.title || '';
+    label.append(heading, input);
+    form.append(label);
+  }, async form => {
+    const nextTitle = form.elements.title.value.trim();
+    if (!nextTitle) return false;
+    const existing = structuredClone(item);
+    const entry = { ...existing, title: nextTitle };
+    if (!(await saveEntry('passkeys', item, entry))) return false;
+    renderPasskeys();
+    showToast(t('Passkey renamed'));
+  }, t('Rename'));
 }
 
 const formField = (...args) => createFormField(...args, t);
@@ -2427,6 +2575,29 @@ $('btn-ghost-burn').addEventListener('click', async () => {
 
 $('btn-import-external').addEventListener('click', openImportWindow);
 $('btn-menu-import').addEventListener('click', openImportWindow);
+
+async function openQuickSearch() {
+  $('more-menu').classList.add('hidden');
+  try {
+    if (api.sidePanel && typeof api.sidePanel.open === 'function') {
+      const win = await api.windows.getCurrent();
+      if (win?.id != null) {
+        await api.sidePanel.open({ windowId: win.id });
+        return;
+      }
+    }
+    if (api.sidebarAction && typeof api.sidebarAction.toggle === 'function') {
+      await api.sidebarAction.toggle();
+      return;
+    }
+  } catch {
+    // Fall back to opening the sidebar page in a new tab.
+  }
+  await api.tabs.create({ url: api.runtime.getURL('src/sidebar.html') });
+  window.close();
+}
+
+$('btn-menu-sidebar').addEventListener('click', openQuickSearch);
 
 async function openManager(route = 'library') {
   await api.tabs.create({url:api.runtime.getURL('src/manager.html') + '#' + route});

@@ -24,9 +24,20 @@
           { id: 't1', issuer: 'Discord', account: 'chat.demo@example.org', secret: 'JBSWY3DPEHPK3PXP', digits: 6, period: 30, algorithm: 'SHA-1' },
           { id: 't2', issuer: 'GitHub', account: 'alice', secret: 'GEZDGNBVGY3TQOJQ', digits: 6, period: 30, algorithm: 'SHA-1' },
         ],
-    passkeys: [],
+    passkeys: empty
+      ? []
+      : [{
+          id: 'pk1', title: 'GitHub', rpId: 'github.com', userName: 'alice@example.com',
+          algorithm: 'ES256', credentialId: 'previewCredentialId0123456789abcdef',
+          publicKeyPem: '-----BEGIN PUBLIC KEY-----\nPREVIEW\n-----END PUBLIC KEY-----',
+          createdAt: now - 5 * day,
+        }],
     notes: empty ? [] : [{ id: 'n1', title: 'Recovery codes', content: 'abcd-efgh-ijkl', updatedAt: now }],
-    bookmarks: [],
+    bookmarks: empty
+      ? []
+      : [{ id: 'b1', title: 'Status', url: 'https://status.example', folder: 'Private', createdAt: now }],
+    cards: [],
+    identities: [],
     history: empty
       ? []
       : [
@@ -126,6 +137,47 @@
           duplicates: 0,
         };
       }
+      case 'SHARE_ITEM': {
+        if (!msg.field || !msg.id || String(msg.password || '').trim().length < 4) {
+          return { ok: false, error: 'Share password must be at least 4 characters.' };
+        }
+        const b64 = (len, fill) => btoa(String.fromCharCode(...Array.from({ length: len }, () => fill)));
+        return {
+          ok: true,
+          envelope: {
+            format: 'falsefloor.share', version: 1, kdf: 'argon2id',
+            salt: b64(32, 0x11), iv: b64(12, 0x22), ciphertext: b64(48, 0x33),
+          },
+        };
+      }
+      case 'IMPORT_SHARE_ITEM': {
+        if (!msg.text || String(msg.password || '').trim().length < 4) {
+          return { ok: false, error: 'Wrong password or corrupted share data.' };
+        }
+        return { ok: true, field: 'notes', title: 'Imported item' };
+      }
+      case 'EXPORT_PLAIN': {
+        if (!msg.password || msg.password === 'wrong') return { ok: false, error: 'Incorrect master password.' };
+        const format = msg.format === 'csv' ? 'csv' : 'json';
+        const files = format === 'csv'
+          ? (msg.categories || []).map(category => ({ category, filename: `falsefloor-${category}-preview.csv`, mime: 'text/csv;charset=utf-8', content: 'title\r\n' }))
+          : [{ category: 'all', filename: 'falsefloor-export-preview.json', mime: 'application/json', content: '{}\n' }];
+        return { ok: true, files, skipped: 0 };
+      }
+      case 'CLIPBOARD_ARM':
+        return { ok: true, native: false };
+      case 'SEARCH_VAULT': {
+        const q = String(msg.query || '').toLowerCase();
+        const entries = [];
+        for (const password of data.passwords || []) {
+          if (!q || `${password.title} ${password.username}`.toLowerCase().includes(q)) {
+            entries.push({ field: 'passwords', id: password.id, title: password.title, subtitle: password.username, detail: 'Password' });
+          }
+        }
+        return { ok: true, entries, clipboardClearSeconds: 20 };
+      }
+      case 'SIDEBAR_COPY_ITEM':
+        return { ok: true, value: 'alice@example.com', label: 'Username' };
       default:
         return { ok: true, data };
     }
@@ -144,7 +196,7 @@
       query: async () => [{ id: 1, windowId: 1, url: 'https://github.com/login', title: 'GitHub' }],
       create: async () => {},
     },
-    windows: { create: async () => {} },
+    windows: { create: async () => {}, getCurrent: async () => ({ id: 1 }) },
     scripting: { executeScript: async () => [] },
     permissions: { contains: async () => true, request: async () => true },
     storage: { local: {
