@@ -120,6 +120,22 @@
         </div>
       </section>
 
+      <!-- SHARED FFS1 QR IMPORT VIEW -->
+      <section id="pane-share" class="sc-pane hidden">
+        <form id="form-share-import" class="glass-card form-stack">
+          <div class="result-badge">✓ Shared item detected</div>
+          <p class="sc-hint">Enter the share password to import this encrypted item into your vault.</p>
+          <div class="field">
+            <label for="share-password">Share password</label>
+            <input id="share-password" type="password" autocomplete="off" required />
+          </div>
+          <div class="btn-row-full">
+            <button type="submit" id="btn-share-import" class="btn btn-primary">Import</button>
+            <button type="button" id="btn-share-cancel" class="btn btn-ghost">Scan another</button>
+          </div>
+        </form>
+      </section>
+
       <div id="sc-error" role="alert" class="error-box hidden"></div>
     </main>
 

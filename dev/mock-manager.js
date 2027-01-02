@@ -50,7 +50,13 @@ function sampleVault() {
       {action: 'delete', field: 'notes', at: ago(2)}, {action: 'create', field: 'files', at: ago(3)},
     ],
     dashboard: {widgets: ['stats', 'favorites', 'recent', 'reminders']},
-    totp: [], passkeys: [],
+    totp: [{ id: 'totp1', issuer: 'GitHub', account: 'deniz@example.test', secret: 'JBSWY3DPEHPK3PXP', digits: 6, period: 30, algorithm: 'SHA-1' }],
+    passkeys: [{
+      id: 'pk1', title: 'GitHub', rpId: 'github.com', userName: 'deniz@example.test',
+      algorithm: 'ES256', credentialId: 'previewCredentialId0123456789abcdef',
+      publicKeyPem: '-----BEGIN PUBLIC KEY-----\nPREVIEW\n-----END PUBLIC KEY-----',
+      createdAt: ago(5),
+    }],
   };
 }
 
@@ -65,7 +71,7 @@ function managerApi() {
   let data = params.get('state') === 'lock' ? null : params.get('empty') === '1' ? {} : sampleVault();
 
   async function sendMessage(message) {
-    const {type, field, id, op} = message;
+    const {type, field, id, op, password, text, format, categories} = message;
     if (type === 'MANAGER_STATUS') return {ok: true, unlocked: !!data, revision};
     if (type === 'LOCK') {
       data = null;
@@ -79,6 +85,34 @@ function managerApi() {
       if (item.touchRequired) return {ok: false, error: 'Touch ID is unavailable in preview.'};
       return {ok: true, item: structuredClone(item)};
     }
+    if (type === 'SHARE_ITEM') {
+      if (!field || !id || String(password || '').trim().length < 4) {
+        return {ok: false, error: 'Share password must be at least 4 characters.'};
+      }
+      const b64 = (len, fill) => btoa(String.fromCharCode(...Array.from({length: len}, () => fill)));
+      return {
+        ok: true,
+        envelope: {
+          format: 'falsefloor.share', version: 1, kdf: 'argon2id',
+          salt: b64(32, 0x11), iv: b64(12, 0x22), ciphertext: b64(48, 0x33),
+        },
+      };
+    }
+    if (type === 'IMPORT_SHARE_ITEM') {
+      if (!text || String(password || '').trim().length < 4) {
+        return {ok: false, error: 'Wrong password or corrupted share data.'};
+      }
+      return {ok: true, field: 'notes', title: 'Imported item'};
+    }
+    if (type === 'EXPORT_PLAIN') {
+      if (!password || password === 'wrong') return {ok: false, error: 'Incorrect master password.'};
+      const fmt = format === 'csv' ? 'csv' : 'json';
+      const files = fmt === 'csv'
+        ? (categories || []).map(category => ({category, filename: `falsefloor-${category}-preview.csv`, mime: 'text/csv;charset=utf-8', content: 'title\r\n'}))
+        : [{category: 'all', filename: 'falsefloor-export-preview.json', mime: 'application/json', content: '{}\n'}];
+      return {ok: true, files, skipped: 0};
+    }
+    if (type === 'CLIPBOARD_ARM') return {ok: true, native: false};
     if (type === 'MANAGER_CHANGE') {
       if (message.revision !== revision) return {ok: false, error: 'Vault changed in another session. Lock and reopen it before saving.'};
       if (message.item?.touchRequired) return {ok: false, error: 'Touch ID is unavailable in preview.'};
@@ -90,8 +124,8 @@ function managerApi() {
       } catch (error) {
         return {ok: false, error: error.message};
       }
-    } else if (type !== 'MANAGER_GET') {
-      return {ok: false, error: 'Unsupported preview operation. External storage and Touch ID are unavailable.'};
+    } else if (type !== 'MANAGER_GET' && type !== 'MANAGER_STATUS') {
+      return { ok: false, error: 'Unsupported preview operation. External storage and Touch ID are unavailable.' };
     }
     return {ok: true, data: projectData(data), revision, status};
   }

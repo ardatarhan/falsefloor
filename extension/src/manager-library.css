@@ -52,6 +52,11 @@ button.lib-row { width: 100%; padding: 13px 12px; justify-content: flex-start; t
 .lib-detail button:not(.lib-tool) { font-size: .86rem; padding: 7px 10px; }
 .lib-check, .lib-inline { display: flex; gap: 10px; align-items: center; }
 .lib-inline button { flex-shrink: 0; }
+.lib-tools > .line:first-child .lib-import { flex: 0 0 auto; padding: 8px 11px; font-size: .85rem; }
+.lib-share-qr { display: grid; place-items: center; padding: 14px; background: #fff; border-radius: 12px; border: 1px solid var(--line-2); }
+.lib-share-qr:empty { display: none; }
+.lib-share-qr svg { width: min(100%, 240px); height: auto; display: block; }
+.lib-actions button[aria-pressed=true] { background: var(--accent-soft); }
 @container (width < 720px) {
   .lib-body { display: block; height: auto; }
   .lib-column { max-height: 42dvh; border-inline-end: 0; border-bottom: 1px solid var(--line); }

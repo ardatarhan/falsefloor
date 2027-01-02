@@ -4,6 +4,7 @@ import { translateError } from './errors.js';
 import messages from './messages.js';
 import { api } from './storage.js';
 import { generateTotp, parseOtpAuthUri } from './totp.js';
+import { parseShareQrText } from './share.js';
 
 await initLanguage();
 translatePage(messages);
@@ -16,6 +17,7 @@ let scanLoopTimer = null;
 let isDecoding = false;
 let barcodeDetector = null;
 let activeTotpEntry = null;
+let pendingShareText = null;
 let resultTickTimer = null;
 let toastTimer = null;
 let capturedScreenImg = null;
@@ -112,7 +114,19 @@ async function decodeCanvasForQr(canvas) {
 }
 
 async function handleDecodedStrings(codes) {
+  let sawShare = false;
   for (const raw of codes) {
+    if (typeof raw === 'string' && raw.trim().startsWith('FFS1:')) {
+      sawShare = true;
+      try {
+        parseShareQrText(raw.trim());
+        showShareImport(raw.trim());
+        return true;
+      } catch {
+        showError(t('Invalid share QR code.'));
+        continue;
+      }
+    }
     try {
       const parsed = parseOtpAuthUri(raw);
       await saveAndShowResult(parsed);
@@ -121,10 +135,62 @@ async function handleDecodedStrings(codes) {
       // Not a valid TOTP QR; check next code if multiple
     }
   }
-  if (codes.length > 0) {
+  if (codes.length > 0 && !sawShare) {
     showError(t('QR code read, but it does not contain a 2FA (otpauth://totp) secret.'));
   }
   return false;
+}
+
+function resetSharePane() {
+  const form = $('form-share-import');
+  const hint = form.querySelector('.sc-hint');
+  hint.textContent = t('Enter the share password to import this encrypted item into your vault.');
+  form.querySelector('.field').classList.remove('hidden');
+  $('btn-share-import').classList.remove('hidden');
+  $('btn-share-import').disabled = false;
+  form.reset();
+  pendingShareText = null;
+}
+
+function showShareImport(text) {
+  stopCamera();
+  stopResultTicker();
+  showError('');
+  resetSharePane();
+  pendingShareText = text;
+  $('pane-camera').classList.add('hidden');
+  $('pane-screen').classList.add('hidden');
+  $('pane-manual').classList.add('hidden');
+  $('pane-result').classList.add('hidden');
+  $('pane-share').classList.remove('hidden');
+  $('share-password').focus();
+}
+
+async function submitShareImport() {
+  if (!pendingShareText) return;
+  showError('');
+  const input = $('share-password');
+  if (!input.value) return;
+  const button = $('btn-share-import');
+  button.disabled = true;
+  try {
+    const res = await sendMsg({ type: 'IMPORT_SHARE_ITEM', text: pendingShareText, password: input.value });
+    input.value = '';
+    if (!res || !res.ok) {
+      showError(res?.error ? translateError(res.error) : t('Vault is locked. Unlock Falsefloor first.'));
+      button.disabled = false;
+      return;
+    }
+    pendingShareText = null;
+    const form = $('form-share-import');
+    form.querySelector('.sc-hint').textContent = t('{title} imported into your vault.', { title: res.title || t('(Untitled)') });
+    form.querySelector('.field').classList.add('hidden');
+    button.classList.add('hidden');
+    showToast(t('Shared item imported'));
+  } catch (err) {
+    showError(err?.message ? translateError(err.message) : t('Import failed.'));
+    button.disabled = false;
+  }
 }
 
 async function saveAndShowResult(parsed) {
@@ -388,6 +454,8 @@ function setMode(mode) {
   $('pane-camera').classList.toggle('hidden', mode !== 'camera');
   $('pane-screen').classList.toggle('hidden', mode !== 'screen');
   $('pane-manual').classList.toggle('hidden', mode !== 'manual');
+  $('pane-share').classList.add('hidden');
+  resetSharePane();
 
   if (mode === 'camera') {
     startCamera();
@@ -466,6 +534,12 @@ $('btn-scan-another').addEventListener('click', () => {
   activeTotpEntry = null;
   setMode(activeMode);
 });
+
+$('form-share-import').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await submitShareImport();
+});
+$('btn-share-cancel').addEventListener('click', () => setMode(activeMode));
 
 window.addEventListener('beforeunload', () => {
   stopCamera();

@@ -9,6 +9,7 @@ import { render as security } from './manager-security.js';
 import { render as generator } from './manager-generator.js';
 import { render as backups } from './manager-backups.js';
 import { renderTrash, renderActivity } from './manager-archive.js';
+import { armClipboard } from './share-ui.js';
 
 const t = translator(messages);
 await initLanguage();
@@ -36,12 +37,24 @@ let session = 0, view = 0, toastTimer, clipboardTimer;
 let page = 'library', params = {};
 const queryInput = document.querySelector('#vault-search');
 
+const libraryFields = new Set(['passwords', 'notes', 'bookmarks', 'cards', 'identities', 'files']);
 function readRoute() {
-  const [route, query] = location.hash.slice(1).split('?');
+  const [route, query = ''] = location.hash.slice(1).split('?');
   if (!Object.hasOwn(pages, route)) return;
   page = route;
-  const id = route === 'library' && new URLSearchParams(query).get('id');
-  params = id ? {field: 'passwords', id} : {};
+  params = {};
+  if (route === 'library') {
+    const search = new URLSearchParams(query);
+    const field = search.get('field');
+    const id = search.get('id');
+    const q = search.get('q');
+    if (field && libraryFields.has(field)) params.field = field;
+    if (id) {
+      params.id = id;
+      if (!params.field) params.field = 'passwords';
+    }
+    if (q) params.q = q;
+  }
   history.replaceState(null, '', location.pathname);
 }
 
@@ -168,6 +181,7 @@ async function copy(text) {
     const expected = await fingerprint(text);
     clearTimeout(clipboardTimer);
     clipboardTimer = setTimeout(clearClipboard, seconds * 1000, expected);
+    void armClipboard(fp => request('CLIPBOARD_ARM', {fingerprint: fp}), text);
     if (session === token) toast(t('Copied. Keep this tab open for {n}s for clipboard cleanup.', {n: seconds}));
   } catch { throw new Error(t('Could not copy.')); }
 }
@@ -199,6 +213,7 @@ function render() {
   draw({root, data: snapshot.data, status: snapshot.status, params,
     syncNav, onSearch: handler => { filterLibrary = handler; },
     go: active(go), toast: active(toast), dialog: active(dialog), copy: active(copy), change: active(change),
+    refresh: active(reload),
     request: async (...args) => {
       if (current !== view) throw new Error(translateError('Vault is locked.'));
       const response = await request(...args);
@@ -206,6 +221,17 @@ function render() {
       return response;
     }, ui: {el, button, field},
   });
+}
+
+async function reload() {
+  if (!snapshot) return;
+  const token = session;
+  const result = await request('MANAGER_GET');
+  if (token !== session) return;
+  snapshot = result;
+  stale = false;
+  render();
+  if (result.warning) toast(result.warning, true);
 }
 
 function go(route, options = {}) {
