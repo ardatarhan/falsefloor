@@ -24,10 +24,36 @@ let pendingState = null;
 let savedEntries = [
   { id: 'login-1', title: 'Discord', username: 'alice@example.com', url: 'https://discord.com/login' },
 ];
+let cardEntries = [{ id: 'card-1', title: 'Visa', holder: 'Alice Example', last4: '1234', expiry: '12/30' }];
+let identityEntries = [{ id: 'identity-1', title: 'Home', name: 'Alice Example' }];
+let cardOk = true;
 
-await step('Autofill detection, negative forms, SPA save prompt, and post-redirect update prompt', async () => {
+// Capture closed shadow roots for test interaction without weakening production behavior.
+const capturedShadowRoots = new WeakMap();
+const originalAttachShadow = Element.prototype.attachShadow;
+Element.prototype.attachShadow = function captureAttachShadow(init) {
+  const root = originalAttachShadow.call(this, init);
+  capturedShadowRoots.set(this, root);
+  return root;
+};
 
-  window.chrome = {
+function resetMockState() {
+  matchingCalls = 0;
+  secretCalls = 0;
+  cardMetaCalls = 0;
+  cardSecretCalls = 0;
+  identityMetaCalls = 0;
+  identitySecretCalls = 0;
+  stagedPayload = null;
+  pendingState = null;
+  savedEntries = [];
+  cardEntries = [{ id: 'card-1', title: 'Visa', holder: 'Alice Example', last4: '1234', expiry: '12/30' }];
+  identityEntries = [{ id: 'identity-1', title: 'Home', name: 'Alice Example' }];
+  cardOk = true;
+}
+
+function makeChromeMock() {
+  return {
     runtime: {
       id: 'test-ext',
       lastError: undefined,
@@ -42,13 +68,13 @@ await step('Autofill detection, negative forms, SPA save prompt, and post-redire
           cb({ ok: true, username: 'alice@example.com', password: 'super-secret-password' });
         } else if (msg.type === 'GET_MATCHING_CARDS_FOR_TAB') {
           cardMetaCalls++;
-          cb({ ok: true, entries: [{ id: 'card-1', title: 'Visa', holder: 'Alice Example', last4: '1234', expiry: '12/30' }] });
+          cb(cardOk ? { ok: true, entries: cardEntries } : { ok: false, entries: [] });
         } else if (msg.type === 'GET_CARD_SECRET_FOR_TAB') {
           cardSecretCalls++;
           cb({ ok: false, error: 'Secret fetched too early.' });
         } else if (msg.type === 'GET_MATCHING_IDENTITIES_FOR_TAB') {
           identityMetaCalls++;
-          cb({ ok: true, entries: [{ id: 'identity-1', title: 'Home', name: 'Alice Example' }] });
+          cb({ ok: true, entries: identityEntries });
         } else if (msg.type === 'GET_IDENTITY_SECRET_FOR_TAB') {
           identitySecretCalls++;
           cb({ ok: false, error: 'Secret fetched too early.' });
@@ -72,6 +98,50 @@ await step('Autofill detection, negative forms, SPA save prompt, and post-redire
       },
     },
   };
+}
+
+async function createTestFrame(id) {
+  const stage = document.getElementById('stage');
+  stage.textContent = '';
+  document.getElementById(HOST_ID)?.remove();
+  const frame = document.createElement('iframe');
+  frame.id = id;
+  frame.style.width = '900px';
+  frame.style.height = '600px';
+  frame.srcdoc = '<!doctype html><html><head></head><body></body></html>';
+  stage.appendChild(frame);
+  await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  win.chrome = makeChromeMock();
+  const origAttach = win.Element.prototype.attachShadow;
+  win.Element.prototype.attachShadow = function captureFrameShadow(init) {
+    const root = origAttach.call(this, init);
+    capturedShadowRoots.set(this, root);
+    return root;
+  };
+  return { frame, win, doc };
+}
+
+async function injectOverlayIntoFrame(frame, suffix) {
+  const doc = frame.contentDocument;
+  await new Promise((resolve, reject) => {
+    const sc = doc.createElement('script');
+    sc.src = `/extension/src/login-autofill-overlay.js?frame=${suffix}`;
+    sc.onload = resolve;
+    sc.onerror = reject;
+    doc.head.appendChild(sc);
+  });
+}
+
+function buttonByText(root, text) {
+  if (!root) return null;
+  return Array.from(root.querySelectorAll('button')).find((b) => (b.textContent || '').includes(text)) || null;
+}
+
+await step('Autofill detection, negative forms, SPA save prompt, and post-redirect update prompt', async () => {
+
+  window.chrome = makeChromeMock();
 
   const stage = document.getElementById('stage');
 
@@ -287,6 +357,203 @@ await step('Card and identity prompts request metadata only and never fetch secr
     identityMetaCalls === 1 && cardMetaCalls === 1,
     `identityMetaCalls=${identityMetaCalls}, cardMetaCalls=${cardMetaCalls}`
   );
+});
+
+await step('Checkout with card+identity fields and empty card metadata keeps one stable identity prompt', async () => {
+  resetMockState();
+  cardEntries = [];
+  const { frame, doc } = await createTestFrame('frame-checkout');
+  const form = doc.createElement('form');
+  const fields = [
+    ['cardNumber', 'Card number', 'cc-number', 'input'],
+    ['cardExpiry', 'MM/YY', 'cc-exp', 'input'],
+    ['cardCvc', 'CVC', 'cc-csc', 'input'],
+    ['email', 'Email', 'email', 'input'],
+    ['fullname', 'Full name', 'name', 'input'],
+    ['address', 'Street address', 'street-address', 'textarea'],
+  ];
+  for (const [name, placeholder, autocomplete, tag] of fields) {
+    const el = doc.createElement(tag);
+    el.name = name;
+    el.placeholder = placeholder;
+    el.autocomplete = autocomplete;
+    if (name === 'email') el.type = 'email';
+    form.appendChild(el);
+  }
+  doc.body.appendChild(form);
+
+  await injectOverlayIntoFrame(frame, 'checkout');
+  await new Promise((r) => setTimeout(r, 500));
+
+  const host = doc.getElementById(HOST_ID);
+  const root = capturedShadowRoots.get(host);
+  check(
+    'Checkout with no saved cards still shows identity prompt',
+    Boolean(host) && Boolean(buttonByText(root, 'Fill identity')),
+    `host=${Boolean(host)}, cardMeta=${cardMetaCalls}, identityMeta=${identityMetaCalls}`
+  );
+  const cardProbesAfterShow = cardMetaCalls;
+  const identityProbesAfterShow = identityMetaCalls;
+
+  // Trigger multiple observer/recheck cycles while the identity prompt is visible.
+  for (let i = 0; i < 3; i++) {
+    const marker = doc.createElement('div');
+    marker.textContent = `mutation-${i}`;
+    doc.body.appendChild(marker);
+  }
+  if (typeof frame.contentWindow.__ffLoginWatcherRecheck === 'function') {
+    frame.contentWindow.__ffLoginWatcherRecheck();
+  }
+  await new Promise((r) => setTimeout(r, 700));
+
+  const hostAfter = doc.getElementById(HOST_ID);
+  const rootAfter = capturedShadowRoots.get(hostAfter);
+  check(
+    'Identity prompt node stays mounted without flicker',
+    hostAfter === host && Boolean(buttonByText(rootAfter, 'Fill identity')),
+    `sameHost=${hostAfter === host}`
+  );
+  check(
+    'Identity prompt does not re-fetch card or identity metadata on mutation cycles',
+    cardMetaCalls === cardProbesAfterShow &&
+      identityMetaCalls === identityProbesAfterShow &&
+      cardMetaCalls === 1 &&
+      identityMetaCalls === 1,
+    `cardMeta=${cardMetaCalls}, identityMeta=${identityMetaCalls}`
+  );
+  check(
+    'No secrets fetched while identity prompt stays open',
+    cardSecretCalls === 0 && identitySecretCalls === 0,
+    `cardSecret=${cardSecretCalls}, identitySecret=${identitySecretCalls}`
+  );
+  frame.remove();
+});
+
+await step('Change-password suggestion skips current-password and stages generated new password', async () => {
+  resetMockState();
+  const { frame, doc } = await createTestFrame('frame-change-password');
+  const form = doc.createElement('form');
+  const currentPw = doc.createElement('input');
+  currentPw.type = 'password';
+  currentPw.name = 'currentPassword';
+  currentPw.autocomplete = 'current-password';
+  currentPw.value = 'Existing!Pass1';
+  const newPw = doc.createElement('input');
+  newPw.type = 'password';
+  newPw.name = 'newPassword';
+  newPw.autocomplete = 'new-password';
+  const confirmPw = doc.createElement('input');
+  confirmPw.type = 'password';
+  confirmPw.name = 'confirmPassword';
+  const submitBtn = doc.createElement('button');
+  submitBtn.type = 'button';
+  submitBtn.textContent = 'Create account';
+  form.append(currentPw, newPw, confirmPw, submitBtn);
+  doc.body.appendChild(form);
+
+  const events = { currentInput: 0, newInput: 0, newChange: 0, confirmInput: 0, confirmChange: 0 };
+  currentPw.addEventListener('input', () => events.currentInput++);
+  newPw.addEventListener('input', () => events.newInput++);
+  newPw.addEventListener('change', () => events.newChange++);
+  confirmPw.addEventListener('input', () => events.confirmInput++);
+  confirmPw.addEventListener('change', () => events.confirmChange++);
+
+  await injectOverlayIntoFrame(frame, 'change-password');
+  await new Promise((r) => setTimeout(r, 500));
+  const host = doc.getElementById(HOST_ID);
+  const root = capturedShadowRoots.get(host);
+  const suggestBtn = buttonByText(root, 'Suggest strong password');
+  check('Change-password form shows signup suggestion card', Boolean(suggestBtn) && root.textContent.includes('Sign up'));
+  if (suggestBtn) suggestBtn.click();
+  await new Promise((r) => setTimeout(r, 80));
+
+  const generated = newPw.value;
+  check(
+    'Change-password suggestion does not overwrite current-password',
+    currentPw.value === 'Existing!Pass1' && events.currentInput === 0,
+    `current=${currentPw.value}, inputEvents=${events.currentInput}`
+  );
+  check(
+    'Change-password suggestion fills new-password and confirm with same 22-char password',
+    generated.length === 22 &&
+      generated === confirmPw.value &&
+      /[A-Z]/.test(generated) &&
+      /[a-z]/.test(generated) &&
+      /[0-9]/.test(generated) &&
+      /[^A-Za-z0-9]/.test(generated),
+    `newLen=${generated.length}, confirmMatch=${generated === confirmPw.value}`
+  );
+  check(
+    'Change-password fill fires input and change events on new/confirm only',
+    events.newInput > 0 &&
+      events.newChange > 0 &&
+      events.confirmInput > 0 &&
+      events.confirmChange > 0 &&
+      events.currentInput === 0,
+    JSON.stringify(events)
+  );
+
+  submitBtn.click();
+  await new Promise((r) => setTimeout(r, 250));
+  check(
+    'Submitting change/signup form stages generated password for Save prompt',
+    Boolean(stagedPayload) && stagedPayload.password === generated,
+    JSON.stringify(stagedPayload && { passwordLen: stagedPayload.password.length })
+  );
+  const saveHost = doc.getElementById(HOST_ID);
+  const saveRoot = capturedShadowRoots.get(saveHost);
+  check(
+    'Save prompt appears after signup suggestion submit',
+    Boolean(saveHost) && Boolean(buttonByText(saveRoot, 'Save password'))
+  );
+  check(
+    'Signup suggestion flow never fetches login or identity secrets',
+    secretCalls === 0 && identitySecretCalls === 0 && matchingCalls === 0
+  );
+  frame.remove();
+});
+
+await step('Unrelated button outside signup form does not stage or show Save prompt', async () => {
+  resetMockState();
+  const { frame, doc } = await createTestFrame('frame-signup-outside');
+  const form = doc.createElement('form');
+  const email = doc.createElement('input');
+  email.type = 'email';
+  email.name = 'email';
+  const newPw = doc.createElement('input');
+  newPw.type = 'password';
+  newPw.name = 'newPassword';
+  newPw.autocomplete = 'new-password';
+  const confirmPw = doc.createElement('input');
+  confirmPw.type = 'password';
+  confirmPw.name = 'confirmPassword';
+  confirmPw.autocomplete = 'new-password';
+  form.append(email, newPw, confirmPw);
+  doc.body.appendChild(form);
+
+  const outsideBtn = doc.createElement('button');
+  outsideBtn.type = 'button';
+  outsideBtn.textContent = 'Continue';
+  doc.body.appendChild(outsideBtn);
+
+  await injectOverlayIntoFrame(frame, 'signup-outside');
+  await new Promise((r) => setTimeout(r, 500));
+  newPw.value = 'Typed!Pass123';
+  newPw.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true }));
+  outsideBtn.click();
+  await new Promise((r) => setTimeout(r, 250));
+
+  check(
+    'Clicking unrelated "Continue" button outside signup form does not stage credentials',
+    stagedPayload === null && pendingState === null,
+    JSON.stringify(stagedPayload)
+  );
+  const saveRoot = capturedShadowRoots.get(doc.getElementById(HOST_ID));
+  check(
+    'No Save prompt appears after outside button click',
+    !saveRoot || !buttonByText(saveRoot, 'Save password')
+  );
+  frame.remove();
 });
 
 

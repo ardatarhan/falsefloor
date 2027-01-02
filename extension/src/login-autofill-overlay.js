@@ -504,7 +504,10 @@
 
     let confirmInput = null;
     if (isSignupForm) {
-      const others = peerPasswords.filter((p) => p !== passInput);
+      // Never overwrite a change-password form's existing current-password field.
+      const others = peerPasswords.filter(
+        (p) => p !== passInput && !hasToken(p, 'current-password')
+      );
       confirmInput = others.find((p) => hasToken(p, 'new-password')) || others[0] || null;
     }
 
@@ -1268,10 +1271,16 @@
       const p = String(fields.passInput.value || lastTypedPassword || '');
       if (!p) return;
       const btnText = `${btn.textContent || ''} ${btn.value || ''} ${btn.getAttribute('aria-label') || ''}`.toLowerCase();
-      const isSubmitBtn =
+      const submitLike =
         btn.type === 'submit' ||
-        fields.isSignupForm ||
         /\b(log\s*in|sign\s*in|sign\s*up|signup|register|create\s+(?:an?\s+)?account|join|continue|next|submit|enter|giriş|devam|kaydol|kayıt\s*ol|üye\s*ol|registrieren|inscrire|registrarse|зарегистрироваться)\b/i.test(btnText);
+      // On signup forms only controls belonging to the same form (or the whole
+      // document when no form/container exists) may stage credentials.
+      const signupScoped =
+        fields.form === document || Boolean(fields.form?.contains?.(btn));
+      const isSubmitBtn = fields.isSignupForm
+        ? signupScoped && submitLike
+        : submitLike;
       if (isSubmitBtn) {
         const u = (fields.userInput?.value || lastTypedUsername || '').trim();
         stageCapturedLogin(u, p);
@@ -1334,12 +1343,24 @@
 
       // 4. Card payment forms: metadata only until the user clicks Fill.
       const cardFields = collectCardableFields();
+      const identityFields = collectIdentityFields();
+      // While an identity prompt is valid and displayed, never re-probe cards or
+      // tear it down: checkout pages often have card + identity fields together.
+      if (
+        currentMode === 'identity' &&
+        activeIdentityInput &&
+        identityFields &&
+        activeIdentityInput === identityFields.focus &&
+        !dismissedIdentityInputs.has(identityFields.focus)
+      ) {
+        return;
+      }
       if (cardFields) {
         if (dismissedCardInputs.has(cardFields.focus)) {
           if (currentMode === 'card') removeCard();
         } else {
           if (currentMode === 'card' && activeCardInput === cardFields.focus) return;
-          stale('card');
+          if (currentMode !== 'identity') stale('card');
           const cardRes = await sendMsg({ type: 'GET_MATCHING_CARDS_FOR_TAB' });
           if (cardRes && cardRes.ok && Array.isArray(cardRes.entries) && cardRes.entries.length > 0) {
             // Bail if the page changed or another overlay took over while awaiting metadata.
@@ -1352,7 +1373,6 @@
       }
 
       // 5. Identity forms (address + contact/name, never on password forms).
-      const identityFields = collectIdentityFields();
       if (identityFields) {
         if (dismissedIdentityInputs.has(identityFields.focus)) {
           if (currentMode === 'identity') removeCard();
