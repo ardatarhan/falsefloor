@@ -372,12 +372,14 @@ def linux_bio_clear(runner=None, which=None):
         return {"ok": False, "error": err or "System keyring clear failed."}
     if proc.returncode == 0:
         return {"ok": True}
-    # secret-tool clear exits 1 when no item matches. Only that case is an
-    # "already clear" success; any other failure must be reported.
-    detail = _proc_error(proc, "System keyring clear failed.")
+    # libsecret's secret-tool clear exits 1 silently when no item matches.
+    # That case is an "already clear" success; any other failure is reported.
+    detail = _proc_error(proc, "")
+    if proc.returncode == 1 and not detail:
+        return {"ok": True, "removed": False}
     if "not found" in detail.lower() or "no such item" in detail.lower():
         return {"ok": True, "removed": False}
-    return {"ok": False, "error": detail}
+    return {"ok": False, "error": detail or "System keyring clear failed."}
 
 
 # ---------------------------------------------------------------------------

@@ -192,6 +192,10 @@ class LinuxKeyringTests(unittest.TestCase):
         not_found = ScriptedRunner({"secret-tool": FakeProc(1, err=b"The secret item was not found")})
         self.assertEqual(platform.linux_bio_clear(runner=not_found, which=which),
                          {"ok": True, "removed": False})
+        # libsecret exits 1 silently when the keyring has no matching item.
+        silent = ScriptedRunner({"secret-tool": FakeProc(1)})
+        self.assertEqual(platform.linux_bio_clear(runner=silent, which=which),
+                         {"ok": True, "removed": False})
         # Any other failure is reported as an error.
         broken = ScriptedRunner({"secret-tool": FakeProc(1, err=b"Secret Service unavailable")})
         failed = platform.linux_bio_clear(runner=broken, which=which)
