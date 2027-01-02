@@ -16,7 +16,7 @@ export function libraryLinks() {
   ];
 }
 
-const types = {passwords:'Passwords', notes:'Secure notes', bookmarks:'Bookmarks', cards:'Cards', identities:'Identities', files:'Files'};
+const types = {passwords:'Passwords', notes:'Secure notes', bookmarks:'Bookmarks', cards:'Cards', identities:'Identities', files:'Files', totp:'Authenticator codes', passkeys:'Passkeys'};
 const fields = {
   passwords: [['username','Username'], ['password','Password','password',true], ['url','Website'], ['notes','Notes','textarea']],
   notes: [['content','Notes','textarea',true]],
@@ -25,6 +25,12 @@ const fields = {
   identities: [['name','Name'], ['email','Email'], ['phone','Phone'], ['address','Address','textarea'], ['idNumber','ID number','password'], ['notes','Notes','textarea']],
   files: [],
 };
+const readFields = {
+  totp: [['issuer','Service / Site'], ['account','Account'], ['createdAt','Created']],
+  passkeys: [['rpId','Domain (RP ID)'], ['userName','Username'], ['credentialId','Credential ID'], ['createdAt','Created']],
+};
+const editableTypes = Object.keys(fields);
+const entryTitle = item => item.title || item.issuer || item.account || item.rpId || t('(Untitled)');
 
 function check(ui, parent, label, name, checked) {
   const wrap = ui.el('label', 'lib-check');
@@ -205,7 +211,7 @@ function detail(ctx, field, item, unlocked = false) {
   const card = field === 'cards' && !locked;
   const head = el('div', card ? 'lib-card' : 'photo lib-hero');
   const heading = el('div');
-  heading.append(el('h2', '', item.title || t('(Untitled)')));
+  heading.append(el('h2', '', entryTitle(item)));
   if (card) {
     head.append(heading, icon('credit-card'), el('span', '', '•••• •••• •••• ••••'));
   } else {
@@ -215,6 +221,23 @@ function detail(ctx, field, item, unlocked = false) {
     head.append(logo(field, locked ? {} : item), heading);
   }
   pane.append(head);
+  if (readFields[field]) {
+    const group = el('div', 'lib-group');
+    for (const [key, label] of readFields[field]) {
+      const value = item[key];
+      if (value === undefined || value === null || value === '') continue;
+      const shown = typeof value === 'number' ? new Date(value).toLocaleString(locale()) : String(value);
+      const row = el('div', 'lib-value');
+      const info = el('div', 'lib-info');
+      info.append(el('small', 'muted', t(label)), el('div', '', shown));
+      const controls = el('div', 'line');
+      controls.append(tool(button, 'copy', `${t('Copy')} · ${t(label)}`, () => copy(shown)));
+      row.append(info, controls);
+      group.append(row);
+    }
+    pane.append(group);
+    return pane;
+  }
   if (locked) {
     pane.append(button(t('Unlock with Touch ID'), async () => {
       const result = await ctx.request('MANAGER_READ', {field, id:item.id});
@@ -272,7 +295,7 @@ function detail(ctx, field, item, unlocked = false) {
     row.append(controls);
     group.append(row);
   }
-  for (const [key, label, type] of fields[field]) {
+  for (const [key, label, type] of fields[field] || []) {
     const hidden = type === 'password' || type === 'textarea' || key === 'expiry';
     if (item[key]) valueRow(t(label), item[key], hidden, null, key);
   }
@@ -286,7 +309,7 @@ function detail(ctx, field, item, unlocked = false) {
     health.append(icon('shield-check'), el('span', 'lib-info', t('Password health')), status);
     pane.append(health);
   }
-  pane.append(actions);
+  if (actions.childElementCount) pane.append(actions);
   if (field === 'files') {
     const size = new Intl.NumberFormat(locale(), {style:'unit', unit:'byte'}).format(item.size);
     pane.append(el('strong', '', item.fileName), el('span', 'muted', size), button(t('Download'), () => download(ctx, item.id, pane), 'primary'));
@@ -364,7 +387,7 @@ export function render(ctx) {
   filters.hidden = true;
   filter.setAttribute('aria-expanded', 'false');
   const add = tool(button, 'plus', t('New entry'), () => {
-    if (type.value) return editor(ctx, type.value);
+    if (type.value && fields[type.value]) return editor(ctx, type.value);
     chooser.hidden = !chooser.hidden;
     add.setAttribute('aria-expanded', String(!chooser.hidden));
   });
@@ -373,7 +396,7 @@ export function render(ctx) {
   importButton.prepend(icon('import'));
   const chooser = el('div', 'line lib-chooser');
   chooser.hidden = true;
-  for (const [field,label] of Object.entries(types)) chooser.append(button(t(label), () => {
+  for (const field of editableTypes) chooser.append(button(t(types[field]), () => {
     chooser.hidden = true;
     add.setAttribute('aria-expanded', 'false');
     editor(ctx, field);
@@ -409,10 +432,11 @@ export function render(ctx) {
         if (body.clientWidth < 720) aside.scrollIntoView({block:'start'});
       }, 'lib-row');
       row.setAttribute('aria-pressed', String(selected === entry));
-      const title = item.title || t('(Untitled)');
       const summary = el('span', 'lib-summary');
-      const hint = item.touchRequired ? 'Touch ID' : item.username || item.fileName || item.folder || item.email || item.url;
-      summary.append(el('strong', '', title), el('small', 'muted', hint || t(types[field])));
+      const hint = item.touchRequired ? 'Touch ID'
+        : item.username || item.fileName || item.folder || item.email || item.url
+          || item.issuer || item.account || item.rpId || item.userName;
+      summary.append(el('strong', '', entryTitle(item)), el('small', 'muted', hint || t(types[field])));
       row.append(logo(field, item.touchRequired ? {} : item), summary);
       if (item.favorite) {
         const star = icon('star');
@@ -452,13 +476,13 @@ export function render(ctx) {
     matches = items.filter(({field, item}) => {
       if (type.value && type.value !== field || ids && !ids.has(item.id) || onlyFavorites && !item.favorite) return false;
       if (folder.value && folder.value !== item.folder || tag.value && !item.tags?.includes(tag.value)) return false;
-      return !query || [item.title,item.username,item.url,item.folder,item.holder,item.name,item.email,item.phone,item.fileName,...(item.tags || [])]
+      return !query || [item.title,item.username,item.url,item.folder,item.holder,item.name,item.email,item.phone,item.fileName,item.issuer,item.account,item.rpId,item.userName,...(item.tags || [])]
         .some(value => value && value.toLocaleLowerCase(locale()).includes(query));
     });
     const key = sort.value;
     const direction = key === 'desc' ? -1 : 1;
     matches.sort(({item:a},{item:b}) => key === 'asc' || key === 'desc'
-      ? direction * compare(a.title, b.title) : (b[key] || 0) - (a[key] || 0));
+      ? direction * compare(entryTitle(a), entryTitle(b)) : (b[key] || 0) - (a[key] || 0));
     count.textContent = `${matches.length} / ${items.length}`;
     const index = params.id ? matches.findIndex(({item}) => item.id === params.id) : -1;
     offset = index < 0 ? 0 : index - index % size;

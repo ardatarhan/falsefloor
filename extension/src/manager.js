@@ -37,7 +37,7 @@ let session = 0, view = 0, toastTimer, clipboardTimer;
 let page = 'library', params = {};
 const queryInput = document.querySelector('#vault-search');
 
-const libraryFields = new Set(['passwords', 'notes', 'bookmarks', 'cards', 'identities', 'files']);
+const libraryFields = new Set(['passwords', 'notes', 'bookmarks', 'cards', 'identities', 'files', 'totp', 'passkeys']);
 function readRoute() {
   const [route, query = ''] = location.hash.slice(1).split('?');
   if (!Object.hasOwn(pages, route)) return;

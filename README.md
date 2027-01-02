@@ -114,9 +114,9 @@ Open the manager with `Alt+Shift+F`. Press `/` to search, then narrow the list b
 
 ## Quick Start
 
-**Updating from 2.1?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.2.0/falsefloor-2.2.0-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Falsefloor 2.2 keeps the same vault format and Native Host 2.0. No rebuild or host reinstall is needed; platform features use the host tools listed below.
+**Updating from 2.1?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.2.0/falsefloor-2.2.0-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Falsefloor 2.2 keeps the same vault format and Native Host 2.0 protocol. Existing vaults open without migration; reinstall the updated Native Host (or run `install-mac.sh` / `install-windows.ps1` from this release) to enable the new native clipboard clearing and platform quick unlock/device binding. Without that reinstall, those native features report unavailable and the rest of 2.2 still works.
 
-For a new installation of the signed Firefox release, use the [matching Native Host 2.0 package](https://github.com/ardatarhan/falsefloor/releases/download/v2.0.0/falsefloor-2.0.0-native-host.zip) if you want disk storage. Extract it to a permanent folder and follow [the host instructions](#2-install-the-native-messaging-host-recommended) from that folder. For Chromium or a custom Firefox build, start below.
+For a new installation of the signed Firefox release, use a matching Native Host package if you want disk storage. Extract it to a permanent folder and follow [the host instructions](#2-install-the-native-messaging-host-recommended) from that folder. For Chromium or a custom Firefox build, start below.
 
 ### 1. Build the Extension
 
