@@ -72,7 +72,7 @@ test('native backups, slot expansion, revision checks and panic recovery',async 
     }
     rmSync(root,{recursive:true,force:true});
   });
-  for(const name of ['nullvault_host.py','nullvault_txn.py','nullvault_watchdog.py','nullvault_backups.py','nullvault_external.py']) {
+  for(const name of ['nullvault_host.py','nullvault_txn.py','nullvault_watchdog.py','nullvault_backups.py','nullvault_external.py','nullvault_clipboard.py']) {
     copyFileSync(new URL('../native-host/'+name,import.meta.url),join(root,name));
   }
   host=spawn('python3',['-I',join(root,'nullvault_host.py')],{env:{...process.env,HOME:root,LOCALAPPDATA:root},stdio:['pipe','pipe','inherit']});

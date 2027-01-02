@@ -23,7 +23,11 @@ import sqlite3
 import sys
 import time
 
-import nullvault_txn as txn
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import nullvault_clipboard as clipboard  # noqa: E402
+import nullvault_txn as txn  # noqa: E402
 
 
 def get_vault_dir():
@@ -68,8 +72,21 @@ def read_token(token_path):
         return ""
 
 
-def wait_for_browser_exit(pid, token_path, expected_token):
-    """Block until browser PID exits OR watchdog is disarmed (token missing/changed)."""
+def _clear_expired_clipboard(vault_dir):
+    try:
+        clipboard.clear_expired_clipboard(vault_dir)
+    except (OSError, ValueError, clipboard.ClipboardError):
+        pass
+
+
+def wait_for_browser_exit(pid, token_path, expected_token, vault_dir=None):
+    """Block until browser PID exits OR watchdog is disarmed (token missing/changed).
+
+    While waiting, each loop iteration also clears an expired armed clipboard
+    when its fingerprint still matches the current clipboard contents.
+    """
+    if vault_dir is None:
+        vault_dir = get_vault_dir()
     if sys.platform == "win32":
         import ctypes
 
@@ -81,6 +98,7 @@ def wait_for_browser_exit(pid, token_path, expected_token):
             return True
         try:
             while True:
+                _clear_expired_clipboard(vault_dir)
                 res = kernel32.WaitForSingleObject(handle, 1000)
                 if res == WAIT_OBJECT_0:
                     return True
@@ -90,6 +108,7 @@ def wait_for_browser_exit(pid, token_path, expected_token):
             kernel32.CloseHandle(handle)
     else:
         while True:
+            _clear_expired_clipboard(vault_dir)
             if not is_pid_alive(pid):
                 return True
             if read_token(token_path) != expected_token:
@@ -283,7 +302,7 @@ def main():
     token_path = args.token_path or os.path.join(vault_dir, f".watchdog.{int(args.pid)}.token")
     vault_path = os.path.join(vault_dir, "vault.bin")
 
-    browser_exited = wait_for_browser_exit(args.pid, token_path, args.token)
+    browser_exited = wait_for_browser_exit(args.pid, token_path, args.token, vault_dir=vault_dir)
     if not browser_exited:
         return
 
@@ -294,6 +313,11 @@ def main():
             return
         mark_state_closed(vault_dir, args.pid)
         os.remove(token_path)
+
+    try:
+        clipboard.clear_armed_clipboard(vault_dir, force=True)
+    except (OSError, ValueError, clipboard.ClipboardError):
+        pass
 
     if not args.profile_root or not (args.wipe_cookies or args.wipe_history):
         return

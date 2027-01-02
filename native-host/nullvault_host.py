@@ -25,6 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import nullvault_backups as backups  # noqa: E402
+import nullvault_clipboard as clipboard  # noqa: E402
 import nullvault_external as external  # noqa: E402
 import nullvault_txn as txn  # noqa: E402
 from nullvault_txn import CONTAINER_SIZES, MAX_CHUNK_BYTES, open_secure  # noqa: E402
@@ -442,6 +443,10 @@ def _finish_pending(vault_dir, vault_path):
             shred_and_remove(retired)
             clear_biometrics_silent()
             disarm_watchdog()
+            try:
+                clipboard.clear_armed_clipboard(vault_dir, force=True)
+            except (OSError, ValueError, clipboard.ClipboardError):
+                pass
             # A replay must honor the policy captured before the vault rename.
             purge = record.get("purge")
             if purge is None:
@@ -708,6 +713,10 @@ def _handle_locked(req, vault_dir, vault_path):
             raise OSError("Could not remove vault")
         clear_biometrics_silent()
         disarm_watchdog()
+        try:
+            clipboard.clear_armed_clipboard(vault_dir, force=True)
+        except (OSError, ValueError, clipboard.ClipboardError):
+            pass
         for path in (state_path, state_path + ".tmp", device_key_path, device_key_staged):
             shred_and_remove(path)
         for name in os.listdir(txn.get_txn_dir(vault_dir)):
@@ -726,6 +735,53 @@ def _handle_locked(req, vault_dir, vault_path):
     if cmd == "disarm_watchdog":
         disarm_watchdog(req.get("browserPid"))
         return {"ok": True}
+
+    if cmd == "clipboard_arm":
+        if req.keys() != {"cmd", "fingerprint", "expiresAt"}:
+            return {"ok": False, "error": "Invalid clipboard request"}
+        fp = req.get("fingerprint")
+        if not clipboard.is_valid_fingerprint(fp):
+            return {"ok": False, "error": "Invalid clipboard fingerprint"}
+        expires_at = req.get("expiresAt")
+        now_ms = time.time() * 1000.0
+        try:
+            clipboard.validate_expires_at(expires_at, now=now_ms)
+            clipboard.arm_clipboard(vault_dir, fp, expires_at, now=now_ms)
+        except (OSError, ValueError, TypeError, clipboard.ClipboardError) as exc:
+            return {"ok": False, "error": str(exc) or "Could not arm clipboard"}
+        return {"ok": True}
+
+    if cmd == "clipboard_write":
+        allowed = {"cmd", "text", "fingerprint", "expiresAt"}
+        if not req.keys() <= allowed or "text" not in req or "expiresAt" not in req:
+            return {"ok": False, "error": "Invalid clipboard request"}
+        text = req.get("text")
+        if not isinstance(text, str):
+            return {"ok": False, "error": "Invalid clipboard text"}
+        if len(text) > clipboard.MAX_TEXT:
+            return {"ok": False, "error": "Clipboard text too large"}
+        now_ms = time.time() * 1000.0
+        expires_at = req.get("expiresAt")
+        try:
+            clipboard.validate_expires_at(expires_at, now=now_ms)
+            computed = clipboard.fingerprint(text)
+            if "fingerprint" in req and req.get("fingerprint") != computed:
+                return {"ok": False, "error": "Clipboard fingerprint mismatch"}
+        except (OSError, ValueError, TypeError, clipboard.ClipboardError) as exc:
+            return {"ok": False, "error": str(exc) or "Invalid clipboard request"}
+        try:
+            return clipboard.clipboard_write(text, vault_dir, expires_at=expires_at, now=now_ms)
+        except (OSError, ValueError, TypeError, clipboard.ClipboardError) as exc:
+            return {"ok": False, "error": str(exc) or "Clipboard write failed"}
+
+    if cmd == "clipboard_clear":
+        if req.keys() != {"cmd"}:
+            return {"ok": False, "error": "Invalid clipboard request"}
+        try:
+            cleared = clipboard.clear_armed_clipboard(vault_dir, force=True)
+        except (OSError, ValueError, TypeError, clipboard.ClipboardError) as exc:
+            return {"ok": False, "error": str(exc) or "Could not clear clipboard"}
+        return {"ok": True, "cleared": bool(cleared)}
 
     if cmd == "bio_status":
         res = run_touchid(["check"], timeout=10)
