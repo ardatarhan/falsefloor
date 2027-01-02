@@ -775,10 +775,13 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": str(exc) or "Clipboard write failed"}
 
     if cmd == "clipboard_clear":
-        if req.keys() != {"cmd"}:
+        if not req.keys() <= {"cmd", "force"} or "cmd" not in req:
             return {"ok": False, "error": "Invalid clipboard request"}
+        force = req.get("force", False)
+        if not isinstance(force, bool):
+            return {"ok": False, "error": "Invalid clipboard force flag"}
         try:
-            cleared = clipboard.clear_armed_clipboard(vault_dir, force=True)
+            cleared = clipboard.clear_armed_clipboard(vault_dir, force=force)
         except (OSError, ValueError, TypeError, clipboard.ClipboardError) as exc:
             return {"ok": False, "error": str(exc) or "Could not clear clipboard"}
         return {"ok": True, "cleared": bool(cleared)}

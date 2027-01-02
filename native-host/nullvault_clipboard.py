@@ -122,28 +122,38 @@ def _backend_commands():
     raise ClipboardError("Clipboard backend unavailable")
 
 
-def _runner(cmd, input_bytes=None, timeout=COMMAND_TIMEOUT):
+def _runner(cmd, input_bytes=None, timeout=COMMAND_TIMEOUT, capture=True):
+    stdout = subprocess.PIPE if capture else subprocess.DEVNULL
+    stderr = subprocess.PIPE if capture else subprocess.DEVNULL
     return subprocess.run(
         cmd,
         input=input_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=stdout,
+        stderr=stderr,
         timeout=timeout,
         check=False,
     )
 
 
+def _is_x11_write_command(operation, cmd):
+    """xclip/xsel -in fork a selection owner that inherits open stdio pipes."""
+    return bool(cmd) and operation in ("write", "clear") and os.path.basename(cmd[0]) in ("xclip", "xsel")
+
+
 def _run_command(operation, input_bytes=None):
     commands = _backend_commands()
+    cmd = commands[operation]
+    capture = not _is_x11_write_command(operation, cmd)
     try:
-        return _runner(commands[operation], input_bytes=input_bytes, timeout=COMMAND_TIMEOUT)
+        return _runner(cmd, input_bytes=input_bytes, timeout=COMMAND_TIMEOUT, capture=capture)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ClipboardError(str(exc) or "Clipboard backend failed") from exc
 
 
 def _decode_error(proc):
+    stderr = getattr(proc, "stderr", None)
     try:
-        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        detail = stderr.decode("utf-8", errors="replace").strip()
     except Exception:
         detail = ""
     return detail or "Clipboard backend failed"
@@ -170,19 +180,17 @@ def _clear_clipboard_backend():
 
 
 def clipboard_clear_if_match(expected):
-    """Clear the clipboard only when its current content matches ``expected``."""
+    """Clear the clipboard only when its current content matches ``expected``.
+
+    Backend read/clear failures raise :class:`ClipboardError` so callers know
+    the arm record must be retained for a later retry.
+    """
     if not is_valid_fingerprint(expected):
         return False
-    try:
-        current = clipboard_read()
-    except (ClipboardError, OSError, subprocess.SubprocessError):
-        return False
+    current = clipboard_read()
     if fingerprint(current) != expected:
         return False
-    try:
-        _clear_clipboard_backend()
-    except (ClipboardError, OSError, subprocess.SubprocessError):
-        return False
+    _clear_clipboard_backend()
     return True
 
 
@@ -306,19 +314,29 @@ def clear_expired_clipboard(vault_dir, now=None):
     current = _now_ms(now)
     if record["expiresAt"] > current:
         return False
-    cleared = clipboard_clear_if_match(record["fingerprint"])
+    try:
+        cleared = clipboard_clear_if_match(record["fingerprint"])
+    except (ClipboardError, OSError, subprocess.SubprocessError):
+        return False
     remove_clipboard_arm(vault_dir)
     return bool(cleared)
 
 
 def clear_armed_clipboard(vault_dir, now=None, force=False):
-    """Clear a matching armed clipboard when expired (or forced), then remove the record."""
+    """Clear a matching armed clipboard when expired (or forced), then remove the record.
+
+    The record is retained when the backend cannot be read or cleared so a
+    transient failure never permanently disarms clearing.
+    """
     record = load_clipboard_arm(vault_dir)
     if record is None:
         return False
     if not force and record["expiresAt"] > _now_ms(now):
         return False
-    cleared = clipboard_clear_if_match(record["fingerprint"])
+    try:
+        cleared = clipboard_clear_if_match(record["fingerprint"])
+    except (ClipboardError, OSError, subprocess.SubprocessError):
+        return False
     remove_clipboard_arm(vault_dir)
     return bool(cleared)
 

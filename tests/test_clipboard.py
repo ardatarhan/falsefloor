@@ -40,7 +40,7 @@ class FakeClipboard:
             "clear": ["fake-clipboard", "clear"],
         }
 
-    def runner(self, cmd, input_bytes=None, timeout=5):
+    def runner(self, cmd, input_bytes=None, timeout=5, capture=True):
         self.calls.append((tuple(cmd), input_bytes))
         operation = cmd[1]
         if operation == "read":
@@ -256,13 +256,72 @@ class ClipboardBackendOperations(ClipboardTestCase):
         self.assertEqual(self.fake.calls, [])
 
         self.fake.fail_read = True
-        self.assertFalse(clipboard.clipboard_clear_if_match(clipboard.fingerprint("secret")))
+        with self.assertRaises(clipboard.ClipboardError):
+            clipboard.clipboard_clear_if_match(clipboard.fingerprint("secret"))
         self.assertEqual(self.fake.text, "secret")
 
         self.fake.fail_read = False
         self.fake.fail_write = True
-        self.assertFalse(clipboard.clipboard_clear_if_match(clipboard.fingerprint("secret")))
+        with self.assertRaises(clipboard.ClipboardError):
+            clipboard.clipboard_clear_if_match(clipboard.fingerprint("secret"))
         self.assertEqual(self.fake.text, "secret")
+
+    def test_x11_write_and_clear_do_not_wait_for_daemonizing_selection_owner(self):
+        if os.name == "nt":
+            self.skipTest("POSIX shell fake xclip/xsel test")
+        script = """#!/bin/sh
+case "$*" in
+  *--input*) mode=write ;;
+  *-in*) mode=write ;;
+  *) mode=read ;;
+esac
+if [ "$mode" = "write" ]; then
+  data=$(cat)
+  printf '%s' "$data" > "$CLIP_OUT"
+  sleep 10 &
+  echo $! >> "$CLIP_OUT.pid"
+  exit 0
+fi
+cat "$CLIP_OUT" 2>/dev/null || true
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            os.mkdir(vault)
+            out = os.path.join(tmp, "clip-out")
+            pidfile = out + ".pid"
+            for tool in ("xclip", "xsel"):
+                script_path = os.path.join(tmp, tool)
+                Path(script_path).write_text(script, encoding="utf-8")
+                os.chmod(script_path, 0o755)
+                env = {
+                    "PATH": tmp + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+                    "CLIP_OUT": out,
+                }
+
+                def which(name):
+                    return name if name == tool else None
+
+                first_text = "secret-" + tool
+                try:
+                    with patch.object(clipboard.sys, "platform", "linux"), \
+                            patch.object(clipboard.shutil, "which", side_effect=which), \
+                            patch.dict(os.environ, env), \
+                            patch.object(clipboard, "COMMAND_TIMEOUT", 2):
+                        started = time.monotonic()
+                        result = clipboard.clipboard_write(first_text, vault, expires_at=EXP, now=NOW)
+                        elapsed = time.monotonic() - started
+                        self.assertEqual(result, {"ok": True})
+                        self.assertLess(elapsed, 1.0)
+                        self.assertEqual(clipboard.clipboard_read(), first_text)
+                        self.assertTrue(clipboard.clipboard_clear_if_match(clipboard.fingerprint(first_text)))
+                        self.assertEqual(clipboard.clipboard_read(), "")
+                finally:
+                    if os.path.exists(pidfile):
+                        for pid_text in Path(pidfile).read_text(encoding="utf-8").split():
+                            try:
+                                os.kill(int(pid_text), 15)
+                            except (OSError, ValueError):
+                                pass
 
 
 class ClearExpiryTests(ClipboardTestCase):
@@ -293,20 +352,25 @@ class ClearExpiryTests(ClipboardTestCase):
         self.assertFalse(os.path.exists(self.arm_path))
         self.assertNotIn((("fake-clipboard", "clear"), b""), self.fake.calls)
 
-    def test_expired_unreadable_or_clear_failure_removes_record(self):
+    def test_expired_unreadable_or_clear_failure_preserves_record(self):
+        fp = self.arm("secret", expires=NOW + 100)
         self.fake.text = "secret"
-        self.arm("secret", expires=NOW + 100)
         self.fake.fail_read = True
         self.assertFalse(clipboard.clear_expired_clipboard(self.vault_dir, now=NOW + 200))
         self.assertEqual(self.fake.text, "secret")
-        self.assertFalse(os.path.exists(self.arm_path))
+        self.assertEqual(clipboard.load_clipboard_arm(self.vault_dir)["fingerprint"], fp)
 
         self.fake.fail_read = False
-        self.fake.fail_write = True
+        self.assertTrue(clipboard.clear_expired_clipboard(self.vault_dir, now=NOW + 200))
+        self.assertEqual(self.fake.text, "")
+        self.assertFalse(os.path.exists(self.arm_path))
+
+        self.fake.text = "secret"
         self.arm("secret", expires=NOW + 100)
+        self.fake.fail_write = True
         self.assertFalse(clipboard.clear_expired_clipboard(self.vault_dir, now=NOW + 200))
         self.assertEqual(self.fake.text, "secret")
-        self.assertFalse(os.path.exists(self.arm_path))
+        self.assertEqual(clipboard.load_clipboard_arm(self.vault_dir)["fingerprint"], fp)
 
     def test_force_clears_unexpired_matching_clipboard_immediately(self):
         self.fake.text = "secret"
@@ -315,17 +379,25 @@ class ClearExpiryTests(ClipboardTestCase):
         self.assertEqual(self.fake.text, "")
         self.assertFalse(os.path.exists(self.arm_path))
 
-    def test_force_mismatch_and_errors_remove_record_without_unrelated_clear(self):
+    def test_force_mismatch_removes_record_but_backend_errors_preserve_record(self):
+        fp = self.arm("secret", expires=NOW + 60_000)
         self.fake.text = "someone else"
-        self.arm("secret", expires=NOW + 60_000)
         self.assertFalse(clipboard.clear_armed_clipboard(self.vault_dir, now=NOW, force=True))
         self.assertEqual(self.fake.text, "someone else")
         self.assertFalse(os.path.exists(self.arm_path))
 
+        self.fake.text = "secret"
         self.fake.fail_read = True
         self.arm("secret", expires=NOW + 60_000)
         self.assertFalse(clipboard.clear_armed_clipboard(self.vault_dir, now=NOW, force=True))
-        self.assertFalse(os.path.exists(self.arm_path))
+        self.assertEqual(self.fake.text, "secret")
+        self.assertEqual(clipboard.load_clipboard_arm(self.vault_dir)["fingerprint"], fp)
+
+        self.fake.fail_read = False
+        self.fake.fail_write = True
+        self.assertFalse(clipboard.clear_armed_clipboard(self.vault_dir, now=NOW, force=True))
+        self.assertEqual(self.fake.text, "secret")
+        self.assertEqual(clipboard.load_clipboard_arm(self.vault_dir)["fingerprint"], fp)
 
 
 class HostClipboardCommands(unittest.TestCase):
@@ -431,7 +503,7 @@ class HostClipboardCommands(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("backend down", result["error"])
 
-    def test_write_then_clear_flow_uses_matching_arm_record(self):
+    def test_write_then_clear_flow_respects_expiry_unless_forced(self):
         text = "integration-secret"
         request = {
             "cmd": "clipboard_write",
@@ -444,9 +516,27 @@ class HostClipboardCommands(unittest.TestCase):
         arm_path = os.path.join(self.vault, ".clipboard")
         self.assertTrue(os.path.exists(arm_path))
         result = host.handle_request({"cmd": "clipboard_clear"})
+        self.assertEqual(result, {"ok": True, "cleared": False})
+        self.assertEqual(self.fake.text, text)
+        self.assertTrue(os.path.exists(arm_path))
+        result = host.handle_request({"cmd": "clipboard_clear", "force": False})
+        self.assertEqual(result, {"ok": True, "cleared": False})
+        self.assertEqual(self.fake.text, text)
+        self.assertTrue(os.path.exists(arm_path))
+        result = host.handle_request({"cmd": "clipboard_clear", "force": True})
         self.assertEqual(result, {"ok": True, "cleared": True})
         self.assertEqual(self.fake.text, "")
         self.assertFalse(os.path.exists(arm_path))
+
+    def test_clear_without_force_clears_expired_armed_clipboard(self):
+        text = "expired-secret"
+        fp = clipboard.fingerprint(text)
+        clipboard.arm_clipboard(self.vault, fp, int(time.time() * 1000) - 10, now=NOW)
+        self.fake.text = text
+        result = host.handle_request({"cmd": "clipboard_clear"})
+        self.assertEqual(result, {"ok": True, "cleared": True})
+        self.assertEqual(self.fake.text, "")
+        self.assertFalse(os.path.exists(os.path.join(self.vault, ".clipboard")))
 
     def test_clear_without_arm_does_not_read_real_clipboard_and_rejects_extras(self):
         self.fake.calls.clear()
@@ -455,15 +545,21 @@ class HostClipboardCommands(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
 
         self.assertTrue(self.arm_via_host("secret")["ok"])
-        bad = host.handle_request({"cmd": "clipboard_clear", "extra": 1})
-        self.assertFalse(bad["ok"])
-        self.assertIn("error", bad)
+        for bad_request in (
+            {"cmd": "clipboard_clear", "extra": 1},
+            {"cmd": "clipboard_clear", "force": 1},
+            {"cmd": "clipboard_clear", "force": "true"},
+            {"cmd": "clipboard_clear", "force": None},
+        ):
+            bad = host.handle_request(bad_request)
+            self.assertFalse(bad["ok"], bad_request)
+            self.assertIn("error", bad)
         self.assertTrue(os.path.exists(os.path.join(self.vault, ".clipboard")))
 
     def test_clear_mismatch_removes_arm_without_clearing_unrelated_clipboard(self):
         self.assertTrue(self.arm_via_host("secret")["ok"])
         self.fake.text = "unrelated"
-        result = host.handle_request({"cmd": "clipboard_clear"})
+        result = host.handle_request({"cmd": "clipboard_clear", "force": True})
         self.assertEqual(result, {"ok": True, "cleared": False})
         self.assertEqual(self.fake.text, "unrelated")
         self.assertFalse(os.path.exists(os.path.join(self.vault, ".clipboard")))
@@ -494,6 +590,7 @@ class HostClipboardWire(unittest.TestCase):
                 fp = clipboard.fingerprint("wire-secret")
                 invalid_requests = [
                     {"cmd": "clipboard_clear", "extra": 1},
+                    {"cmd": "clipboard_clear", "force": "yes"},
                     {"cmd": "clipboard_arm", "fingerprint": "A" * 64, "expiresAt": expires},
                     {"cmd": "clipboard_arm", "fingerprint": fp, "expiresAt": int(time.time() * 1000) - 1},
                     {"cmd": "clipboard_write", "text": "x" * 20001, "expiresAt": expires},
