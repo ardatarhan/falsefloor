@@ -29,6 +29,7 @@ let menuClick = null;
 let omniboxInput = null;
 let omniboxEntered = null;
 let onMessage = null;
+const runtimeMessageListeners = [];
 let onStartup = null;
 let onInstalled = null;
 let cookies = [];
@@ -57,7 +58,7 @@ const browser = (globalThis.browser = {
   runtime: {
     id: 'test',
     lastError: undefined,
-    onMessage: { addListener: (fn) => { onMessage = fn; } },
+    onMessage: { addListener: (fn) => { runtimeMessageListeners.push(fn); if (!onMessage) onMessage = fn; } },
     onStartup: { addListener: (fn) => { onStartup = fn; } },
     onInstalled: { addListener: (fn) => { onInstalled = fn; } },
     getURL: (path) => 'moz-extension://test/' + path,
@@ -873,6 +874,24 @@ test('context menu fill login respects secure origins, matching logins and incog
   assert.equal(scriptCalls[0].func.name, 'fillLoginFields');
   assert.deepEqual(scriptCalls[0].args, ['alice', 'secret']);
 
+  // The clicked event tab wins over the current-window active tab (right-click
+  // in a background window on macOS must not inject into the focused window).
+  scriptCalls = [];
+  activeTab = { id: 11, url: 'https://example.org/login', incognito: false };
+  await menuClick({ menuItemId: 'ff-fill-login' }, { id: 77, url: 'https://example.org/other', incognito: false });
+  assert.equal(scriptCalls.length, 1);
+  assert.equal(scriptCalls[0].target.tabId, 77);
+
+  // An incognito clicked tab is ignored even when the active tab is allowed.
+  scriptCalls = [];
+  await menuClick({ menuItemId: 'ff-fill-login' }, { id: 78, url: 'https://example.org/login', incognito: true });
+  assert.equal(scriptCalls.length, 0);
+
+  // A non-http clicked tab is ignored too.
+  scriptCalls = [];
+  await menuClick({ menuItemId: 'ff-fill-login' }, { id: 79, url: 'chrome://settings', incognito: false });
+  assert.equal(scriptCalls.length, 0);
+
   // Insecure http is never filled; opens fallback instead.
   scriptCalls = [];
   createdTabs = [];
@@ -957,6 +976,76 @@ test('lock fallback opens the popup or manager when the vault is locked', async 
   activeTab = { id: 31, url: 'https://example.org/', incognito: false };
   await menuClick({ menuItemId: 'ff-fill-login' });
   assert.ok(popupOpened >= 1 || createdTabs.length >= 1);
+});
+
+test('sidebar unlock button opens the popup once via tabs.create with window.open fallback', async () => {
+  const listeners = new Map();
+  const fakeEl = (id) => ({
+    id,
+    value: '',
+    textContent: '',
+    disabled: false,
+    classList: { add() {}, remove() {}, toggle() {} },
+    addEventListener(type, fn) { listeners.set(`${id}:${type}`, fn); },
+    focus() {},
+    replaceChildren() {},
+    setAttribute() {},
+    getAttribute() { return ''; },
+  });
+  const elements = new Map();
+  const ids = ['sb-search', 'sb-search-form', 'sb-clear', 'sb-lock', 'sb-unlock', 'sb-locked',
+    'sb-empty', 'sb-empty-text', 'sb-list-wrap', 'sb-results', 'sb-count', 'sb-toast'];
+  for (const id of ids) elements.set(id, fakeEl(id));
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+    NodeFilter: globalThis.NodeFilter,
+  };
+  let windowOpened = 0;
+  const fakeWindow = {
+    open: () => { windowOpened += 1; return null; },
+    addEventListener() {},
+  };
+  globalThis.document = {
+    documentElement: { lang: 'en' },
+    getElementById: (id) => elements.get(id),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    querySelectorAll: () => [],
+    createElementNS: () => ({ setAttribute() {}, append() {} }),
+  };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  globalThis.window = fakeWindow;
+  const previousSendMessage = browser.runtime.sendMessage;
+  browser.runtime.sendMessage = async (msg) => {
+    if (msg.type === 'SEARCH_VAULT') return { ok: false, error: 'Vault is locked.' };
+    if (msg.type === 'SIDEBAR_COPY_ITEM') return { ok: false, error: 'Vault is locked.' };
+    return { ok: true };
+  };
+  const originalCreate = browser.tabs.create;
+  try {
+    await import('../extension/src/sidebar.js');
+    assert.equal(typeof listeners.get('sb-unlock:click'), 'function');
+    createdTabs = [];
+    windowOpened = 0;
+    await listeners.get('sb-unlock:click')();
+    assert.equal(createdTabs.length, 1);
+    assert.equal(createdTabs[0].url, 'moz-extension://test/src/popup.html');
+    assert.equal(windowOpened, 0, 'window.open must not also run when tabs.create exists');
+
+    // Without tabs.create, fall back to window.open exactly once.
+    browser.tabs.create = undefined;
+    createdTabs = [];
+    windowOpened = 0;
+    await listeners.get('sb-unlock:click')();
+    assert.equal(windowOpened, 1);
+    assert.equal(createdTabs.length, 0);
+  } finally {
+    browser.tabs.create = originalCreate;
+    browser.runtime.sendMessage = previousSendMessage;
+    globalThis.document = previous.document;
+    globalThis.window = previous.window;
+    globalThis.NodeFilter = previous.NodeFilter;
+  }
 });
 
 function makeFakeDom(fields, activeIndex = null) {

@@ -1568,12 +1568,15 @@ async function openQuickFallback(route = '#library') {
   }
 }
 
+function webTab(tab) {
+  if (!tab || !tab.id || tab.incognito || !/^https?:\/\//i.test(tab.url || '')) return null;
+  return tab;
+}
+
 async function activeWebTab() {
   try {
     const tabs = await api.tabs?.query?.({ active: true, currentWindow: true });
-    const tab = tabs?.[0];
-    if (!tab || !tab.id || tab.incognito || !/^https?:\/\//i.test(tab.url || '')) return null;
-    return tab;
+    return webTab(tabs?.[0]);
   } catch {
     return null;
   }
@@ -1829,18 +1832,20 @@ async function contextMenuFillTotp(tab) {
   }
 }
 
-api.contextMenus?.onClicked?.addListener?.((info) => (async () => {
-  const tab = await activeWebTab();
-  if (!tab) return;
+api.contextMenus?.onClicked?.addListener?.((info, tab) => (async () => {
+  // Prefer the tab from the click event: on macOS right-clicking a background
+  // window does not focus it, so the current-window active tab may be wrong.
+  const target = tab?.id ? webTab(tab) : await activeWebTab();
+  if (!target) return;
   await ensureSessionHydrated();
   if (!session.unlocked || !session.data) {
     await openQuickFallback('#library');
     return;
   }
   recordBrowserActivity();
-  if (info.menuItemId === 'ff-fill-login') await contextMenuFillLogin(tab);
-  else if (info.menuItemId === 'ff-generate-password') await contextMenuGeneratePassword(tab);
-  else if (info.menuItemId === 'ff-fill-totp') await contextMenuFillTotp(tab);
+  if (info.menuItemId === 'ff-fill-login') await contextMenuFillLogin(target);
+  else if (info.menuItemId === 'ff-generate-password') await contextMenuGeneratePassword(target);
+  else if (info.menuItemId === 'ff-fill-totp') await contextMenuFillTotp(target);
 })().catch(() => {}));
 
 function escapeOmnibox(text) {

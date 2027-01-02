@@ -129,16 +129,14 @@ function openManagerEntry(entry) {
 function openUnlockPage() {
   const url = api.runtime.getURL('src/popup.html');
   try {
-    const win = window.open(url, '_blank', 'noopener');
-    if (win) return;
+    if (api.tabs?.create) {
+      api.tabs.create({ url }).catch(() => {});
+      return;
+    }
   } catch {
-    // Fall through to tabs.create
+    // Fall through to window.open
   }
-  try {
-    api.tabs?.create?.({ url })?.catch?.(() => {});
-  } catch {
-    // Ignore
-  }
+  window.open(url, '_blank', 'noopener');
 }
 
 async function copyEntry(entry) {
