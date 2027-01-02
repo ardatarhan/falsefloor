@@ -266,14 +266,13 @@ class ClipboardBackendOperations(ClipboardTestCase):
             clipboard.clipboard_clear_if_match(clipboard.fingerprint("secret"))
         self.assertEqual(self.fake.text, "secret")
 
-    def test_x11_write_and_clear_do_not_wait_for_daemonizing_selection_owner(self):
+    def test_daemonizing_selection_owner_writes_and_clears_do_not_hang(self):
         if os.name == "nt":
-            self.skipTest("POSIX shell fake xclip/xsel test")
+            self.skipTest("POSIX shell fake clipboard backend test")
         script = """#!/bin/sh
 case "$*" in
-  *--input*) mode=write ;;
-  *-in*) mode=write ;;
-  *) mode=read ;;
+  *--output*|*--no-newline*|*-out*) mode=read ;;
+  *) mode=write ;;
 esac
 if [ "$mode" = "write" ]; then
   data=$(cat)
@@ -287,19 +286,26 @@ cat "$CLIP_OUT" 2>/dev/null || true
         with tempfile.TemporaryDirectory() as tmp:
             vault = os.path.join(tmp, "vault")
             os.mkdir(vault)
-            out = os.path.join(tmp, "clip-out")
-            pidfile = out + ".pid"
-            for tool in ("xclip", "xsel"):
-                script_path = os.path.join(tmp, tool)
-                Path(script_path).write_text(script, encoding="utf-8")
-                os.chmod(script_path, 0o755)
+            for tool, companions in (("xclip", ()), ("xsel", ()), ("wl-copy", ("wl-paste",))):
+                for name in (tool,) + companions:
+                    script_path = os.path.join(tmp, name)
+                    Path(script_path).write_text(script, encoding="utf-8")
+                    os.chmod(script_path, 0o755)
+                # wl-paste is invoked only for reads and exits promptly (unlike writers).
+                if companions:
+                    paste = os.path.join(tmp, "wl-paste")
+                    Path(paste).write_text(
+                        '#!/bin/sh\ncat "$CLIP_OUT" 2>/dev/null || true\n', encoding="utf-8")
+                    os.chmod(paste, 0o755)
+                out = os.path.join(tmp, "clip-out-" + tool)
+                pidfile = out + ".pid"
                 env = {
                     "PATH": tmp + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
                     "CLIP_OUT": out,
                 }
 
-                def which(name):
-                    return name if name == tool else None
+                def which(name, tool=tool, companions=companions):
+                    return name if name == tool or name in companions else None
 
                 first_text = "secret-" + tool
                 try:
@@ -322,6 +328,11 @@ cat "$CLIP_OUT" 2>/dev/null || true
                                 os.kill(int(pid_text), 15)
                             except (OSError, ValueError):
                                 pass
+                    for name in (tool,) + companions:
+                        try:
+                            os.remove(os.path.join(tmp, name))
+                        except OSError:
+                            pass
 
 
 class ClearExpiryTests(ClipboardTestCase):

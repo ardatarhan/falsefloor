@@ -135,15 +135,15 @@ def _runner(cmd, input_bytes=None, timeout=COMMAND_TIMEOUT, capture=True):
     )
 
 
-def _is_x11_write_command(operation, cmd):
-    """xclip/xsel -in fork a selection owner that inherits open stdio pipes."""
-    return bool(cmd) and operation in ("write", "clear") and os.path.basename(cmd[0]) in ("xclip", "xsel")
+def _is_daemonizing_write_command(operation, cmd):
+    """xclip/xsel -in and wl-copy fork a selection owner inheriting open stdio pipes."""
+    return bool(cmd) and operation in ("write", "clear") and os.path.basename(cmd[0]) in ("xclip", "xsel", "wl-copy")
 
 
 def _run_command(operation, input_bytes=None):
     commands = _backend_commands()
     cmd = commands[operation]
-    capture = not _is_x11_write_command(operation, cmd)
+    capture = not _is_daemonizing_write_command(operation, cmd)
     try:
         return _runner(cmd, input_bytes=input_bytes, timeout=COMMAND_TIMEOUT, capture=capture)
     except (OSError, subprocess.SubprocessError) as exc:
