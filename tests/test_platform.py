@@ -33,6 +33,7 @@ HOST_COPY_FILES = (
     "nullvault_txn.py",
     "nullvault_backups.py",
     "nullvault_external.py",
+    "nullvault_clipboard.py",
     "nullvault_platform.py",
 )
 NATIVE_MSG_LIMIT = 1048576
