@@ -5,9 +5,9 @@
 <h1 align="center">Falsefloor</h1>
 
 <p align="center">
-  <strong>2.1.1 · Titanium Edition</strong><br>
-  <a href="https://github.com/ardatarhan/falsefloor/releases/download/v2.1.1/falsefloor-2.1.1-signed.xpi">Download for Firefox (Mozilla-signed)</a> ·
-  <a href="https://github.com/ardatarhan/falsefloor/releases/tag/v2.1.1">Release notes</a> ·
+  <strong>2.2.0 · Titanium Edition</strong><br>
+  <a href="https://github.com/ardatarhan/falsefloor/releases/download/v2.2.0/falsefloor-2.2.0-signed.xpi">Download for Firefox (Mozilla-signed)</a> ·
+  <a href="https://github.com/ardatarhan/falsefloor/releases/tag/v2.2.0">Release notes</a> ·
   <a href="#quick-start">Build from source</a>
 </p>
 
@@ -55,6 +55,14 @@ Open the manager with `Alt+Shift+F`. Press `/` to search, then narrow the list b
 - **Auto-Fill, Save/Update Logins & Live WebAuthn Passkeys:** Detects login forms to offer one-click closed Shadow DOM autofill (passwords stay in background until clicked) and prompts to save or update credentials on submit/SPA login; intercepts website `navigator.credentials.create` / `.get` passkey requests with a top-right approval card (or falls back cleanly to browser/Mac passkeys); and includes a rejection-sampled CSPRNG password generator.
 - **Offline Password Manager Importer:** Dedicated import window supporting Bitwarden (JSON/CSV), 1Password, Proton Pass, LastPass, KeePassXC, Dashlane, Chrome/Edge/Brave, and Firefox exports with preview, deduplication, and atomic rollback.
 - **macOS Touch ID Quick Unlock:** Native Swift helper using `LocalAuthentication` + local-only macOS Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), with single-prompt combined unlock (`bio-se-unlock`) when Secure Enclave Device Binding is also enabled.
+- **Offline TOTP QR Export:** Each 2FA entry can show its `otpauth://` QR code offline and download an SVG for another authenticator app. Nothing leaves the device.
+- **Encrypted Single-Item Sharing:** Share one password, note, card, identity, bookmark, TOTP entry or passkey as an Argon2id + AES-256-GCM `.ffshare` file or compact `FFS1:` QR text, and import it from the manager or the on-screen QR scanner. Wrong passwords and tampered payloads are rejected before any record is returned.
+- **Password-Confirmed Plain Export:** Export selected categories to CSV or JSON after confirming the master password. Touch ID-protected records are skipped, CSV cells are neutralized against spreadsheet formulas, and passkey private keys, files, cookies and history are never included.
+- **Signup, Card & Identity Autofill:** Signup forms offer a local strong-password suggestion that fills both password fields. Payment and identity forms offer explicit Fill actions that fetch card or identity secrets only after a click. Context menus add Fill saved login, Generate & fill password and Fill & copy 2FA code.
+- **Quick Search Everywhere:** A sidebar and the `ff` omnibox keyword search the vault and copy usernames, 2FA codes and other non-secret fields or open a record in the manager.
+- **Native Clipboard Clearing:** Copied secrets arm a hash-only native clear (`SHA-256` fingerprint + expiry), and the host clears the clipboard only if it still matches on lock or browser exit.
+- **Cross-Platform Quick Unlock & TPM 2.0 Device Binding:** Windows Hello and Linux Secret Service quick unlock, plus TPM-backed device binding on Linux (`tpm2-tools`) and Windows (Microsoft Platform Crypto Provider). Unsupported systems report an explicit error and never fake binding.
+- **Passkey Management:** View passkey details, rename a passkey and share an encrypted backup copy.
 
 ---
 
@@ -67,10 +75,16 @@ Open the manager with `Alt+Shift+F`. Press `/` to search, then narrow the list b
 │   ├── manifest.firefox.json   # Firefox 115+ manifest
 │   ├── icons/                  # 16 / 48 / 128 px extension icons
 │   └── src/                    # Vanilla ES modules, UI, crypto, importers
+│       ├── share.js            # Argon2id + AES-GCM .ffshare envelope & FFS1 QR text
+│       ├── export.js           # Password-confirmed CSV/JSON export
+│       ├── qr.js               # Offline QR encoder + SVG renderer
+│       ├── sidebar.html/.js    # Quick search side panel
 │       └── vendor/             # Vendored hash-wasm Argon2id WASM + LICENSE
 ├── native-host/                # Local disk host, exit watchdog & macOS Swift helper
 │   ├── nullvault_host.py       # Pure stdlib Python 3 Native Messaging Host
 │   ├── nullvault_watchdog.py   # Per-browser exit monitor
+│   ├── nullvault_clipboard.py  # Hash-armed native clipboard clearing
+│   ├── nullvault_platform.py  # Windows Hello / Linux keyring & TPM binding
 │   ├── touchid_helper.swift    # macOS Touch ID, Secure Enclave & Vision QR binary source
 │   ├── install-mac.sh          # macOS / Linux Native Host + Swift compiler installer
 │   ├── install-windows.ps1     # Windows 10/11 HKCU installer (no admin required)
@@ -100,7 +114,7 @@ Open the manager with `Alt+Shift+F`. Press `/` to search, then narrow the list b
 
 ## Quick Start
 
-**Updating from 2.0?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.1.1/falsefloor-2.1.1-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Titanium uses the same vault format and Native Host 2.0. No rebuild or host reinstall is needed.
+**Updating from 2.1?** Back up your vault, then install the [signed Firefox update](https://github.com/ardatarhan/falsefloor/releases/download/v2.2.0/falsefloor-2.2.0-signed.xpi) over the existing release with the same add-on ID. Do not uninstall or reset the vault. Falsefloor 2.2 keeps the same vault format and Native Host 2.0. No rebuild or host reinstall is needed; platform features use the host tools listed below.
 
 For a new installation of the signed Firefox release, use the [matching Native Host 2.0 package](https://github.com/ardatarhan/falsefloor/releases/download/v2.0.0/falsefloor-2.0.0-native-host.zip) if you want disk storage. Extract it to a permanent folder and follow [the host instructions](#2-install-the-native-messaging-host-recommended) from that folder. For Chromium or a custom Firefox build, start below.
 
@@ -164,6 +178,11 @@ powershell -ExecutionPolicy Bypass -File .\native-host\install-windows.ps1
 ```
 Vault path: `%LOCALAPPDATA%\NullVault\vault.bin`.
 
+#### Platform quick unlock and device binding
+- **macOS:** Touch ID (compiled Swift helper) and Apple Silicon Secure Enclave device binding.
+- **Windows:** Windows Hello prompt for quick unlock; TPM 2.0 device binding via the Microsoft Platform Crypto Provider. No admin rights are required for the host install.
+- **Linux:** install `libsecret-tools`/`libsecret` for keyring quick unlock and `tpm2-tools` with a TPM device (`/dev/tpmrm0` or `/dev/tpm0`) for device binding. The installer reports which features are available.
+
 ### 3. Load in Your Browser
 
 - **Chrome / Edge / Brave:** Open `chrome://extensions`, enable **Developer Mode**, click **Load unpacked**, and select `dist/chrome/`. Copy the 32-character Extension ID and pass it to the Native Host installer if using disk storage.
@@ -190,7 +209,13 @@ AMO_JWT_ISSUER="user:..." AMO_JWT_SECRET="..." python3 scripts/sign-firefox-unli
 # Build verification, zero-network CSP audit, chunked Native Host, Secure Enclave staging & watchdog tests
 python3 tests/test_host_and_build.py
 
-# In-browser Argon2id reference vectors, device-binding crypto & importer tests (requires Chrome)
+# Node unit tests: QR, sharing, export, autofill, quick access, search and vault runtime
+node --test tests/*.test.mjs
+
+# Python unit tests: host transactions, backups, clipboard, platform backends and packaging
+python3 -m unittest discover -s tests
+
+# In-browser Argon2id reference vectors, device-binding crypto, autofill & importer tests (requires Chrome)
 bash dev/run-browser-tests.sh
 ```
 
@@ -203,6 +228,8 @@ Please read [SECURITY.md](SECURITY.md) before relying on Falsefloor for sensitiv
 - **Strong against:** Cloud breaches (no cloud), offline disk theft (Argon2id + optional macOS Secure Enclave device binding), casual inspection of browser history/cookies after lock or quit, and coercion scenarios (plausible deniability dual-slot container).
 - **Not magic against:** Active malware/keyloggers on an already-compromised OS, memory dumps while the vault is unlocked, or weak master passwords on unbound vaults copied offline.
 - **Permissions transparency:** `host_permissions: ["<all_urls>"]` is required solely for browser `cookies` synchronization and on-demand `scripting` autofill / QR overlay capture; `connect-src 'none'` prevents extension pages from making any outbound network request.
+- **Offline-only by decision:** No online breach check (HIBP) and no cloud sync are included; the local password-health check and user-controlled encrypted `.vault` backups remain. `.ffshare` exports are encrypted with the share password, while CSV/JSON exports are plain text by design and should be handled accordingly.
+- **Clipboard and sharing:** Native clipboard clearing is best effort and hash-gated so unrelated clipboard contents are left alone. The arm file stores only a SHA-256 fingerprint and expiry timestamp.
 
 ---
 

@@ -2,6 +2,23 @@
 
 All notable changes to Falsefloor are documented in this file.
 
+## [2.2.0] - 2027-01-02
+
+### Added
+- **Offline TOTP QR export:** Each 2FA entry can show its `otpauth://` QR code offline and download an SVG; nothing leaves the device.
+- **Encrypted single-item transfer:** Share one password, note, card, identity, bookmark, TOTP or passkey as an Argon2id + AES-256-GCM `.ffshare` file or compact `FFS1:` QR text, and import it from the manager or the on-screen QR scanner. Share passwords are verified with the item and wrong or tampered data is rejected.
+- **Password-confirmed plain export:** Export selected categories to CSV or JSON after re-entering the master password. Touch ID-protected records are skipped, CSV cells are formula-neutralized, and passkey private keys, files, cookies and history are never included.
+- **Signup, card and identity autofill:** Login forms now detect signup forms and offer a local strong-password suggestion that fills both password fields. Payment and identity forms offer explicit Fill actions that fetch card or identity secrets only after a click. Context menus add Fill saved login, Generate & fill password and Fill & copy 2FA code.
+- **Native clipboard clearing:** Copied secrets arm a native clear that only wipes the clipboard when its SHA-256 fingerprint still matches, with best-effort clearing on vault lock and browser exit. The arm file stores only the hash and an expiry timestamp.
+- **Sidebar, omnibox and quick search:** Search the vault from a sidebar or the `ff` omnibox keyword and copy usernames, 2FA codes and other non-secret fields or open a record in the manager.
+- **Passkey management:** View passkey details, rename a passkey and share an encrypted backup copy.
+- **Cross-platform quick unlock and TPM 2.0 device binding:** Windows Hello and Linux Secret Service quick unlock, plus TPM-backed device binding on Linux (`tpm2-tools`) and Windows (Microsoft Platform Crypto Provider). Unsupported systems report an explicit error and never fake binding.
+- **Offline-only decision:** No online breach check (HIBP) and no cloud sync were added, preserving `connect-src 'none'`; the local password-health check and encrypted `.vault` backups remain the supported path.
+
+### Platform requirements
+- **Windows:** Quick unlock uses the built-in Windows Hello prompt; device binding uses a TPM 2.0 through the Microsoft Platform Crypto Provider.
+- **Linux:** Install `libsecret-tools`/`libsecret` for keyring quick unlock and `tpm2-tools` with a TPM device for device binding.
+
 ## [2.1.1] - 2027-01-02
 
 ### Security
