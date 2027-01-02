@@ -188,11 +188,30 @@ class LinuxKeyringTests(unittest.TestCase):
         runner = ScriptedRunner({"secret-tool": FakeProc(0)})
         which = which_factory(["secret-tool"])
         self.assertEqual(platform.linux_bio_clear(runner=runner, which=which), {"ok": True})
-        clear = platform.linux_bio_clear(runner=ScriptedRunner({"secret-tool": FakeProc(1)}), which=which)
-        self.assertTrue(clear["ok"])  # already clear is success
+        # secret-tool clear exits 1 for "no such item"; that is success.
+        not_found = ScriptedRunner({"secret-tool": FakeProc(1, err=b"The secret item was not found")})
+        self.assertEqual(platform.linux_bio_clear(runner=not_found, which=which),
+                         {"ok": True, "removed": False})
+        # Any other failure is reported as an error.
+        broken = ScriptedRunner({"secret-tool": FakeProc(1, err=b"Secret Service unavailable")})
+        failed = platform.linux_bio_clear(runner=broken, which=which)
+        self.assertFalse(failed["ok"])
+        self.assertIn("Secret Service unavailable", failed["error"])
         verify = platform.bio_verify_entry(platform_name="linux", which=which, runner=runner)
         self.assertFalse(verify["ok"])
         self.assertFalse(verify["verified"])
+
+    def test_status_lookup_uses_bounded_timeout(self):
+        calls = []
+
+        def runner(cmd, input_bytes=None, timeout=30):
+            calls.append((cmd, timeout))
+            return FakeProc(1, err=b"not found")
+
+        platform.linux_bio_status(runner=runner, which=which_factory(["secret-tool"]))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0][1], "lookup")
+        self.assertLessEqual(calls[0][1], 5, "status must not wait on a keyring unlock prompt")
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +240,11 @@ class WindowsHelloTests(unittest.TestCase):
         decoded = base64.b64decode(cmd[-1]).decode("utf-16-le")
         self.assertIn("UserConsentVerifier", decoded)
         self.assertIn("RequestVerificationAsync", decoded)
+        # Windows PowerShell 5.1 writes redirected stdout as OEM code page text,
+        # so JSON must be emitted as pure ASCII escapes.
+        self.assertIn("function Write-Json", decoded)
+        self.assertNotIn("Write-Output (ConvertTo-Json", decoded)
+        self.assertIn("\\u{0:x4}", decoded)
 
         cancel_runner = ScriptedRunner({"powershell.exe": FakeProc(0, out=b'{"ok":true,"result":6,"verified":false}\n')})
         cancel = platform.win_hello_prompt("Unlock", runner=cancel_runner, which=self._which())
@@ -233,13 +257,20 @@ class WindowsHelloTests(unittest.TestCase):
 
         def handle(cmd, input_bytes, timeout=30):
             script = base64.b64decode(cmd[-1]).decode("utf-16-le")
-            if "CheckAvailabilityAsync" in script:
-                return FakeProc(0, out=json.dumps({"ok": True, "availability": availability}).encode())
+            # The prompt script now performs the availability check itself.
             if "RequestVerificationAsync" in script:
+                if availability != 0:
+                    return FakeProc(0, out=json.dumps({
+                        "ok": True, "availability": availability,
+                        "result": -1, "verified": False, "cancelled": False,
+                    }).encode())
                 calls["prompt"] += 1
-                return FakeProc(0, out=json.dumps({"ok": True, "result": result,
+                return FakeProc(0, out=json.dumps({"ok": True, "availability": 0,
+                                                   "result": result,
                                                    "verified": result == 0,
                                                    "cancelled": result == 6}).encode())
+            if "CheckAvailabilityAsync" in script:
+                return FakeProc(0, out=json.dumps({"ok": True, "availability": availability}).encode())
             raise AssertionError(script)
 
         return handle, calls
@@ -401,9 +432,23 @@ class Tpm2Tests(unittest.TestCase):
                     return FakeProc(0)
                 raise AssertionError(cmd)
 
+            recorded = []
+
+            def capture_runner(cmd, input_bytes=None, timeout=30):
+                recorded.append(list(cmd))
+                return handle_tpm(cmd, input_bytes, timeout)
+
             with mock.patch.object(platform, "_tpm2_device_present", return_value=True):
-                created = platform.tpm2_create(runner=handle_tpm, which=self._available_which())
+                created = platform.tpm2_create(runner=capture_runner, which=self._available_which())
             self.assertTrue(created["ok"], created)
+            create_cmds = [c for c in recorded if c[0] == "tpm2_create"]
+            self.assertEqual(len(create_cmds), 1)
+            create_argv = create_cmds[0]
+            if "-i" in create_argv:
+                self.assertNotIn("-G", create_argv,
+                                 "tpm2_create rejects -G together with -i in tpm2-tools 4.1.1+")
+            self.assertIn("-u", create_argv)
+            self.assertIn("-r", create_argv)
             secret = base64.b64decode(created["secret"])
             self.assertEqual(len(secret), 32)
             blob = created["blob"]
@@ -483,6 +528,41 @@ class WindowsTpmTests(unittest.TestCase):
         self.assertFalse(platform.win_tpm_available(which=which_factory([])))
         unavailable = ScriptedRunner({"powershell.exe": FakeProc(0, out=b'{"ok":true,"available":false}\n')})
         self.assertFalse(platform.win_tpm_available(runner=unavailable, which=which))
+
+    def test_direct_ctypes_availability_without_powershell(self):
+        # Production status calls must not spawn PowerShell or compile C#.
+        with mock.patch.object(platform, "win_tpm_direct_available", return_value=True) as direct, \
+                mock.patch.object(platform, "_run_powershell", side_effect=AssertionError("no PowerShell")) as ps:
+            self.assertTrue(platform.win_tpm_available())
+            self.assertTrue(platform.device_bind_status(platform_name="win32")["available"])
+            direct.assert_called()
+            ps.assert_not_called()
+        with mock.patch.object(platform, "win_tpm_direct_available", return_value=False):
+            self.assertFalse(platform.win_tpm_available())
+            self.assertFalse(platform.device_bind_status(platform_name="win32")["available"])
+
+    def test_direct_ctypes_decrypt_and_delete_without_powershell(self):
+        with mock.patch.object(platform, "win_tpm_direct_available", return_value=True), \
+                mock.patch.object(platform, "_win_tpm_direct_decrypt",
+                                  return_value=(b"X" * 32, None)) as dec, \
+                mock.patch.object(platform, "_win_tpm_direct_delete", return_value=True) as delete, \
+                mock.patch.object(platform, "_run_powershell", side_effect=AssertionError("no PowerShell")) as ps:
+            blob = {"backend": "win-tpm", "v": 1, "keyName": "Falsefloor-direct",
+                    "blobB64": base64.b64encode(b"CIPH").decode()}
+            res = platform._win_tpm_derive_parsed(blob)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(base64.b64decode(res["secret"]), b"X" * 32)
+            self.assertTrue(platform.win_tpm_delete("Falsefloor-direct"))
+            self.assertTrue(platform.device_key_cleanup(json.dumps(blob).encode(),
+                                                        platform_name="win32")["deleted"])
+            dec.assert_called_once()
+            delete.assert_called()
+            ps.assert_not_called()
+
+    def test_tpm_script_uses_ascii_json_writer(self):
+        script = platform._win_tpm_script("create", "Falsefloor-test")
+        self.assertIn("function Write-Json", script)
+        self.assertNotIn("Write-Output (ConvertTo-Json", script)
 
     def test_create_derive_and_cleanup_roundtrip(self):
         which = which_factory(["powershell.exe"])
@@ -591,11 +671,9 @@ class CombinedUnlockTests(unittest.TestCase):
 
             def handle(cmd, input_bytes, timeout=30):
                 script = base64.b64decode(cmd[-1]).decode("utf-16-le")
-                if "CheckAvailabilityAsync" in script:
-                    return FakeProc(0, out=b'{"ok":true,"availability":0}\n')
                 if "RequestVerificationAsync" in script:
                     prompts["count"] += 1
-                    return FakeProc(0, out=b'{"ok":true,"result":0,"verified":true}\n')
+                    return FakeProc(0, out=b'{"ok":true,"availability":0,"result":0,"verified":true,"cancelled":false}\n')
                 if "NvTpm" not in script:
                     raise AssertionError(script)
                 action = script.split("$Action = '", 1)[1].split("'", 1)[0]
@@ -794,18 +872,40 @@ try:
     })
     host._finish_pending(vault_dir, vault_path)
     key_exists_after = os.path.exists(key_path)
-    # 4. shred_delete also cleans any remaining device key.
+    events_after_unbind = list(events)
+    # 4. shred_delete also cleans any remaining device key and clears quick unlock.
     with open(key_path, "wb") as f:
         f.write(json.dumps(created["blob"]).encode())
     rev = host.compute_revision(vault_path)
     shred = host._handle_locked({"cmd": "shred_delete", "expectedRevision": rev}, vault_dir, vault_path)
+    # 5. Commit path replacing an old key deletes the replaced TPM key.
+    txid3 = secrets.token_hex(16)
+    host._handle_locked({"cmd": "se_prepare", "transactionId": txid3}, vault_dir, vault_path)
+    staged3 = host.txn.txn_device_key_staged(vault_dir, txid3)
+    old_blob = b'{"backend":"win-tpm","v":1,"keyName":"Falsefloor-old","blobB64":"QUFBQQ=="}'
+    with open(key_path, "wb") as f:
+        f.write(old_blob)
+    with open(vault_path, "wb") as f:
+        f.write(old_bytes)
+    new_bytes2 = os.urandom(host.CONTAINER_SIZE)
+    with open(vault_path, "wb") as f:
+        f.write(new_bytes2)
+    host.txn.write_record(os.path.join(vault_dir, ".pending"), {
+        "txid": txid3, "before": hashlib.sha256(old_bytes).hexdigest(),
+        "after": hashlib.sha256(new_bytes2).hexdigest(),
+        "action": "commit", "key_digest": host._key_digest(staged3),
+        "panic": False, "purge": False,
+    })
+    host._finish_pending(vault_dir, vault_path)
+    replaced_key_name = json.loads(open(key_path, "rb").read())["keyName"]
 finally:
     sys.platform = real_platform
 
 print(json.dumps({
     "prep": prep, "abort": abort, "staged_exists": os.path.exists(staged),
     "staged_after_abort": staged_after_abort, "key_exists_after": key_exists_after,
-    "shred": shred, "events": events, "staged_blob": staged_blob.decode(),
+    "shred": shred, "events": events, "events_after_unbind": events_after_unbind,
+    "staged_blob": staged_blob.decode(), "replaced_key_name": replaced_key_name,
 }))
 """
             out = self._run_driver(tmpdir, driver)
@@ -817,8 +917,15 @@ print(json.dumps({
             self.assertFalse(out["staged_after_abort"])
             self.assertFalse(out["key_exists_after"])
             self.assertTrue(out["shred"]["ok"])
+            # Unbinding the device key preserves quick-unlock enrollment
+            # (macOS parity: unbind does not clear Touch ID/Keychain).
+            self.assertNotIn("bio_clear", out["events_after_unbind"])
+            self.assertIn("bio_clear", out["events"])
             cleanup_events = [e for e in out["events"] if isinstance(e, list) and e[0] == "cleanup"]
-            self.assertGreaterEqual(len(cleanup_events), 3)
+            cleanup_keys = [e[1] for e in cleanup_events]
+            self.assertGreaterEqual(len(cleanup_events), 4)
+            self.assertIn("Falsefloor-old", cleanup_keys)
+            self.assertEqual(out["replaced_key_name"], "Falsefloor-test")
 
     def test_darwin_legacy_path_and_validation_in_host(self):
         with tempfile.TemporaryDirectory() as tmpdir:

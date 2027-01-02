@@ -299,10 +299,12 @@ def _strip_trailing_newline(raw):
     return raw
 
 
-def linux_keyring_lookup(runner=None, which=None):
+def linux_keyring_lookup(runner=None, which=None, timeout=20):
     if not linux_keyring_available(which):
         return {"ok": False, "error": "System keyring (secret-tool) is not available."}
-    proc, err = _secret_tool(runner, _lookup_attributes(), timeout=20)
+    # A locked keyring may raise a Secret Service unlock prompt; bound the wait
+    # (status uses a shorter timeout) so the native host never hangs.
+    proc, err = _secret_tool(runner, _lookup_attributes(), timeout=timeout)
     if proc is None:
         return {"ok": False, "error": err or "System keyring lookup failed."}
     if proc.returncode != 0:
@@ -321,7 +323,7 @@ def linux_bio_status(runner=None, which=None):
     available = linux_keyring_available(which)
     enrolled = False
     if available:
-        lookup = linux_keyring_lookup(runner=runner, which=which)
+        lookup = linux_keyring_lookup(runner=runner, which=which, timeout=5)
         enrolled = lookup.get("ok") is True
     return {
         "ok": True,
@@ -370,8 +372,12 @@ def linux_bio_clear(runner=None, which=None):
         return {"ok": False, "error": err or "System keyring clear failed."}
     if proc.returncode == 0:
         return {"ok": True}
-    # secret-tool clear exits 1 when no item matches; treat that as already clear.
-    return {"ok": True, "removed": False}
+    # secret-tool clear exits 1 when no item matches. Only that case is an
+    # "already clear" success; any other failure must be reported.
+    detail = _proc_error(proc, "System keyring clear failed.")
+    if "not found" in detail.lower() or "no such item" in detail.lower():
+        return {"ok": True, "removed": False}
+    return {"ok": False, "error": detail}
 
 
 # ---------------------------------------------------------------------------
@@ -422,8 +428,29 @@ def _run_powershell(script, input_bytes=None, timeout=30, runner=None, which=Non
     return None, f"PowerShell error: {(err.strip() or out.strip() or 'no output')[:300]}"
 
 
+# Windows PowerShell 5.1 writes redirected stdout in the OEM code page, so
+# localized error text would be mojibake when decoded as UTF-8. Emit pure ASCII
+# JSON by escaping every non-ASCII character as \uXXXX (or a surrogate pair).
+_PS_WRITE_JSON = """function Write-Json($obj) {
+    $json = ConvertTo-Json $obj -Compress
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $json.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -ge 0x20 -and $code -le 0x7e) {
+            [void]$sb.Append($ch)
+        } elseif ($code -le 0xffff) {
+            [void]$sb.AppendFormat('\\u{0:x4}', $code)
+        } else {
+            $v = $code - 0x10000
+            [void]$sb.AppendFormat('\\u{0:x4}\\u{1:x4}', 0xd800 + ($v -shr 10), 0xdc00 + ($v -band 0x3ff))
+        }
+    }
+    [Console]::Out.WriteLine($sb.ToString())
+}
+"""
+
 _HELLO_PREFIX = """$ErrorActionPreference = 'Stop'
-try {
+""" + _PS_WRITE_JSON + """try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     [Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime] | Out-Null
     $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
@@ -432,17 +459,25 @@ _HELLO_CHECK_BODY = """    $op = [Windows.Security.Credentials.UI.UserConsentVer
     $netTask = $asTaskGeneric.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]).Invoke($null, @($op))
     $netTask.Wait(-1) | Out-Null
     $availability = [int]$netTask.Result
-    Write-Output (ConvertTo-Json @{ ok = $true; availability = $availability } -Compress)
+    Write-Json @{ ok = $true; availability = $availability }
 """
-_HELLO_PROMPT_BODY = """    $reason = '%REASON%'
-    $op = [Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($reason)
-    $netTask = $asTaskGeneric.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]).Invoke($null, @($op))
+_HELLO_PROMPT_BODY = """    $op = [Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()
+    $netTask = $asTaskGeneric.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]).Invoke($null, @($op))
     $netTask.Wait(-1) | Out-Null
-    $result = [int]$netTask.Result
-    Write-Output (ConvertTo-Json @{ ok = $true; result = $result; verified = ($result -eq 0); cancelled = ($result -eq 6) } -Compress)
+    $availability = [int]$netTask.Result
+    if ($availability -ne 0) {
+        Write-Json @{ ok = $true; availability = $availability; result = -1; verified = $false; cancelled = $false }
+    } else {
+        $reason = '%REASON%'
+        $op = [Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync($reason)
+        $netTask = $asTaskGeneric.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]).Invoke($null, @($op))
+        $netTask.Wait(-1) | Out-Null
+        $result = [int]$netTask.Result
+        Write-Json @{ ok = $true; availability = 0; result = $result; verified = ($result -eq 0); cancelled = ($result -eq 6) }
+    }
 """
 _HELLO_SUFFIX = """} catch {
-    Write-Output (ConvertTo-Json @{ ok = $false; error = $_.Exception.Message } -Compress)
+    Write-Json @{ ok = $false; error = $_.Exception.Message }
     exit 1
 }
 """
@@ -479,11 +514,17 @@ _HELLO_RESULT_MESSAGES = {
 def win_hello_prompt(reason, runner=None, which=None):
     if not _powershell_path(which):
         return {"ok": False, "verified": False, "error": "Windows Hello (PowerShell) is not available."}
+    # Availability and the consent prompt share one PowerShell invocation so
+    # enroll/unlock spawn PowerShell only once.
     parsed, err = _run_powershell(_win_hello_prompt_script(reason), timeout=120, runner=runner, which=which)
     if not parsed:
         return {"ok": False, "verified": False, "error": err or "Windows Hello failed."}
     if parsed.get("ok") is not True:
         return {"ok": False, "verified": False, "error": parsed.get("error") or "Windows Hello failed."}
+    availability = parsed.get("availability")
+    if isinstance(availability, int) and availability != 0:
+        return {"ok": False, "verified": False,
+                "error": _HELLO_RESULT_MESSAGES.get(availability, "Windows Hello is not available on this device.")}
     result = parsed.get("result")
     if parsed.get("verified") is True or result == 0:
         return {"ok": True, "verified": True}
@@ -578,6 +619,10 @@ def _dpapi_unprotect(blob):
 
 
 def win_bio_status(vault_dir=None, runner=None, which=None):
+    # Windows Hello is WinRT-only; honest availability requires one PowerShell
+    # check (fails closed: unavailable under Constrained Language Mode or when
+    # PowerShell is absent). TPM binding status/derive/cleanup avoid PowerShell
+    # via direct ctypes.
     available = win_hello_available(runner=runner, which=which)
     enrolled = available and _bio_file_exists(vault_dir, "win32")
     return {
@@ -592,9 +637,6 @@ def win_bio_status(vault_dir=None, runner=None, which=None):
 def win_bio_enroll(secret, vault_dir=None, runner=None, which=None, protect=None):
     if not isinstance(secret, str) or not secret:
         return {"ok": False, "error": "Invalid password"}
-    reason = _win_hello_unavailable_reason(runner=runner, which=which)
-    if reason:
-        return {"ok": False, "error": reason}
     prompt = win_hello_prompt("Enable Windows Hello for Falsefloor", runner=runner, which=which)
     if prompt.get("ok") is not True or prompt.get("verified") is not True:
         return {"ok": False, "cancelled": bool(prompt.get("cancelled")),
@@ -612,9 +654,6 @@ def win_bio_enroll(secret, vault_dir=None, runner=None, which=None, protect=None
 
 
 def win_bio_unlock(vault_dir=None, runner=None, which=None, unprotect=None):
-    reason = _win_hello_unavailable_reason(runner=runner, which=which)
-    if reason:
-        return {"ok": False, "error": reason}
     try:
         path = _bio_file_path(vault_dir, "win32")
     except ValueError as exc:
@@ -647,32 +686,6 @@ def win_bio_clear(vault_dir=None):
         return {"ok": False, "error": "Invalid quick-unlock path."}
     _shred_remove_file(path)
     return {"ok": True}
-
-
-# ---------------------------------------------------------------------------
-# Windows Hello availability helpers
-# ---------------------------------------------------------------------------
-
-def _win_hello_unavailable_reason(runner=None, which=None):
-    if not _powershell_path(which):
-        return "Windows Hello (PowerShell) is not available."
-    parsed, _err = _run_powershell(_win_hello_check_script(), timeout=20, runner=runner, which=which)
-    if not parsed:
-        return "Windows Hello is not available on this device."
-    if parsed.get("ok") is not True:
-        return parsed.get("error") or "Windows Hello is not available on this device."
-    if parsed.get("availability") != 0:
-        return _HELLO_AVAILABILITY_MESSAGES.get(
-            parsed.get("availability"), "Windows Hello is not available on this device."
-        )
-    return None
-
-
-_HELLO_AVAILABILITY_MESSAGES = {
-    1: "Windows Hello is not present on this device.",
-    2: "Set up Windows Hello in Windows Settings first.",
-    3: "Windows Hello is disabled by policy.",
-}
 
 
 # ---------------------------------------------------------------------------
@@ -750,8 +763,10 @@ def tpm2_create(runner=None, which=None):
         primary_ctx, ok, err = _tpm2_create_primary(runner, tmpdir)
         if not ok:
             return {"ok": False, "error": err}
+        # tpm2_create rejects -G together with -i (all tpm2-tools 4.1.1+); the
+        # -i handler forces a keyedhash sealing object with empty auth/attributes.
         ok, err = _tpm2_step(runner, [
-            "tpm2_create", "-C", primary_ctx, "-g", "sha256", "-G", "keyedhash",
+            "tpm2_create", "-C", primary_ctx, "-g", "sha256",
             "-u", pub_path, "-r", priv_path, "-i", secret_path,
         ])
         if not ok:
@@ -847,6 +862,7 @@ def _tpm2_derive_parsed(parsed, runner=None, which=None):
 
 _WIN_TPM_CS = r"""
 $ErrorActionPreference = 'Stop'
+""" + _PS_WRITE_JSON + r"""
 $Cs = @'
 using System;
 using System.Runtime.InteropServices;
@@ -967,28 +983,52 @@ function Read-StdinBytes {
 try {
     if ($Action -eq 'check') {
         $available = [NvTpm]::Available()
-        Write-Output (ConvertTo-Json @{ ok = $true; available = $available } -Compress)
+        Write-Json @{ ok = $true; available = $available }
     } elseif ($Action -eq 'create') {
         $data = Read-StdinBytes
         if ($data.Length -ne 32) { throw 'Expected 32-byte secret.' }
         [NvTpm]::CreateKey($KeyName)
         $cipher = [NvTpm]::Encrypt($KeyName, $data)
-        Write-Output (ConvertTo-Json @{ ok = $true; cipherB64 = [Convert]::ToBase64String($cipher) } -Compress)
+        Write-Json @{ ok = $true; cipherB64 = [Convert]::ToBase64String($cipher) }
     } elseif ($Action -eq 'decrypt') {
         $data = Read-StdinBytes
         $plain = [NvTpm]::Decrypt($KeyName, $data)
-        Write-Output (ConvertTo-Json @{ ok = $true; plainB64 = [Convert]::ToBase64String($plain) } -Compress)
+        Write-Json @{ ok = $true; plainB64 = [Convert]::ToBase64String($plain) }
     } elseif ($Action -eq 'delete') {
         $deleted = [NvTpm]::DeleteKey($KeyName)
-        Write-Output (ConvertTo-Json @{ ok = $true; deleted = $deleted } -Compress)
+        Write-Json @{ ok = $true; deleted = $deleted }
     } else {
         throw 'Unknown action.'
     }
 } catch {
-    Write-Output (ConvertTo-Json @{ ok = $false; error = $_.Exception.Message } -Compress)
+    Write-Json @{ ok = $false; error = $_.Exception.Message }
     exit 1
 }
 """
+
+
+def _win_direct_libraries():
+    """Load ncrypt.dll / tbs.dll for direct ctypes TPM calls (no PowerShell)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class TPM_VERSION(ctypes.Structure):
+        _fields_ = [("Major", ctypes.c_ubyte), ("Minor", ctypes.c_ubyte),
+                    ("RevMajor", ctypes.c_ubyte), ("RevMinor", ctypes.c_ubyte)]
+
+    class TPM_DEVICE_INFO(ctypes.Structure):
+        _fields_ = [("StructVersion", wintypes.UINT), ("TpmVersion", TPM_VERSION),
+                    ("TpmInterfaceType", wintypes.UINT), ("TpmImpRevision", wintypes.UINT)]
+
+    tbs = ctypes.WinDLL("tbs.dll", use_last_error=True)
+    tbs.Tbsi_GetDeviceInfo.argtypes = [wintypes.UINT, ctypes.POINTER(TPM_DEVICE_INFO)]
+    tbs.Tbsi_GetDeviceInfo.restype = wintypes.UINT
+    ncrypt = ctypes.WinDLL("ncrypt.dll", use_last_error=True)
+    ncrypt.NCryptOpenStorageProvider.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.LPCWSTR, wintypes.DWORD]
+    ncrypt.NCryptOpenStorageProvider.restype = ctypes.c_long
+    ncrypt.NCryptFreeObject.argtypes = [wintypes.HANDLE]
+    ncrypt.NCryptFreeObject.restype = ctypes.c_long
+    return ctypes, wintypes, TPM_DEVICE_INFO, tbs, ncrypt
 
 
 def _win_tpm_script(action, key_name=""):
@@ -996,7 +1036,43 @@ def _win_tpm_script(action, key_name=""):
     return _WIN_TPM_CS + _WIN_TPM_TAIL.replace("%ACTION%", action).replace("%KEYNAME%", safe_name)
 
 
+def win_tpm_direct_available():
+    """Check TBS TPM presence + Platform Crypto Provider via direct ctypes."""
+    try:
+        ctypes, wintypes, TPM_DEVICE_INFO, tbs, ncrypt = _win_direct_libraries()
+    except Exception:
+        return False
+    try:
+        info = TPM_DEVICE_INFO()
+        info.StructVersion = 1
+        status = tbs.Tbsi_GetDeviceInfo(ctypes.sizeof(TPM_DEVICE_INFO), ctypes.byref(info))
+        if status != 0:
+            return False
+    except Exception:
+        return False
+    provider = wintypes.HANDLE()
+    try:
+        if ncrypt.NCryptOpenStorageProvider(ctypes.byref(provider), "Microsoft Platform Crypto Provider", 0) != 0:
+            return False
+    except Exception:
+        return False
+    try:
+        ncrypt.NCryptFreeObject(provider)
+    except Exception:
+        pass
+    return True
+
+
 def win_tpm_available(runner=None, which=None):
+    # Direct ctypes avoids spawning PowerShell + compiling C# on every status
+    # call and keeps availability working under Constrained Language Mode.
+    # Runners are only used by mock-based tests, which pass ``which`` too;
+    # production callers pass neither.
+    if runner is None and which is None:
+        try:
+            return bool(win_tpm_direct_available())
+        except Exception:
+            return False
     if not _powershell_path(which):
         return False
     parsed, _err = _run_powershell(_win_tpm_script("check"), timeout=30, runner=runner, which=which)
@@ -1008,11 +1084,102 @@ def win_tpm_available(runner=None, which=None):
 def win_tpm_delete(key_name, runner=None, which=None):
     if not KEY_NAME_RE.fullmatch(key_name or ""):
         return False
+    if runner is None:
+        # Direct ctypes avoids a PowerShell + C# compile on cleanup paths and
+        # still works under Constrained Language Mode.
+        try:
+            return bool(_win_tpm_direct_delete(key_name))
+        except Exception:
+            return False
     parsed, _err = _run_powershell(_win_tpm_script("delete", key_name), timeout=30, runner=runner, which=which)
     return bool(parsed and parsed.get("ok") is True and parsed.get("deleted") is True)
 
 
+def _win_tpm_direct_decrypt(key_name, cipher):
+    """Unseal with the persisted Platform Crypto Provider key via direct NCrypt calls."""
+    if not KEY_NAME_RE.fullmatch(key_name or "") or not cipher:
+        return None, "Malformed TPM device key."
+    try:
+        ctypes, wintypes, _info, _tbs, ncrypt = _win_direct_libraries()
+        ncrypt.NCryptOpenKey.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE),
+                                         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+        ncrypt.NCryptOpenKey.restype = ctypes.c_long
+        ncrypt.NCryptDecrypt.argtypes = [wintypes.HANDLE, ctypes.c_char_p, wintypes.DWORD,
+                                         ctypes.c_void_p, ctypes.c_char_p, wintypes.DWORD,
+                                         ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
+        ncrypt.NCryptDecrypt.restype = ctypes.c_long
+        NCrypt_Pad_PKCS1 = 0x2
+        provider = wintypes.HANDLE()
+        if ncrypt.NCryptOpenStorageProvider(ctypes.byref(provider), "Microsoft Platform Crypto Provider", 0) != 0:
+            return None, "TPM 2.0 (Microsoft Platform Crypto Provider) is not available."
+        key = wintypes.HANDLE()
+        try:
+            if ncrypt.NCryptOpenKey(provider, ctypes.byref(key), key_name, 0, 0) != 0:
+                return None, "TPM device key was not found."
+            output = ctypes.create_string_buffer(4096)
+            written = wintypes.DWORD(0)
+            raw = bytes(cipher)
+            status = ncrypt.NCryptDecrypt(key, raw, len(raw), None, output, len(output),
+                                          ctypes.byref(written), NCrypt_Pad_PKCS1)
+            if status != 0 or written.value <= 0:
+                return None, "Could not unseal TPM secret."
+            return output.raw[: written.value], None
+        finally:
+            try:
+                ncrypt.NCryptFreeObject(key)
+            except Exception:
+                pass
+            try:
+                ncrypt.NCryptFreeObject(provider)
+            except Exception:
+                pass
+    except Exception:
+        return None, "TPM 2.0 (Microsoft Platform Crypto Provider) is not available."
+
+
+def _win_tpm_direct_delete(key_name):
+    """Delete the persisted Platform Crypto Provider key via direct NCrypt calls."""
+    if not KEY_NAME_RE.fullmatch(key_name or ""):
+        return False
+    try:
+        ctypes, wintypes, _info, _tbs, ncrypt = _win_direct_libraries()
+        ncrypt.NCryptOpenKey.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.HANDLE),
+                                         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+        ncrypt.NCryptOpenKey.restype = ctypes.c_long
+        ncrypt.NCryptDeleteKey.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        ncrypt.NCryptDeleteKey.restype = ctypes.c_long
+    except Exception:
+        return False
+    provider = wintypes.HANDLE()
+    try:
+        if ncrypt.NCryptOpenStorageProvider(ctypes.byref(provider), "Microsoft Platform Crypto Provider", 0) != 0:
+            return False
+    except Exception:
+        return False
+    key = wintypes.HANDLE()
+    try:
+        if ncrypt.NCryptOpenKey(provider, ctypes.byref(key), key_name, 0, 0) != 0:
+            return False
+        status = ncrypt.NCryptDeleteKey(key, 0)
+        if status != 0:
+            try:
+                ncrypt.NCryptFreeObject(key)
+            except Exception:
+                pass
+            return False
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            ncrypt.NCryptFreeObject(provider)
+        except Exception:
+            pass
+
+
 def _win_tpm_decrypt_raw(key_name, cipher, runner=None, which=None):
+    if runner is None:
+        return _win_tpm_direct_decrypt(key_name, cipher)
     parsed, err = _run_powershell(
         _win_tpm_script("decrypt", key_name), input_bytes=cipher, timeout=60, runner=runner, which=which
     )
@@ -1125,7 +1292,7 @@ def device_key_cleanup(blob_raw, platform_name=None, runner=None, which=None):
     plat = platform_name or _current_platform()
     if plat != "win32":
         return {"ok": True}
-    if not _powershell_path(which):
+    if (runner is not None or which is not None) and not _powershell_path(which):
         return {"ok": True}
     try:
         parsed = _load_blob(blob_raw)

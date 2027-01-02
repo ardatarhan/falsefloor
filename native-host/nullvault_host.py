@@ -489,11 +489,6 @@ def _finish_pending(vault_dir, vault_path):
                 purge = backups.purge_on_panic(vault_dir)
             if purge:
                 backups.purge(vault_dir, shred_file_in_place)
-        if action == "clear":
-            # The key is gone; remove only this device's quick-unlock secret.
-            # Legacy macOS helper cleanup above keeps wiping macOS Keychain state.
-            if sys.platform != "darwin":
-                clear_biometrics_silent(vault_dir)
     elif current == record["before"]:
         # Rename did not land. Never shred this extra link to the live vault.
         if record.get("panic") and os.path.lexists(retired):
