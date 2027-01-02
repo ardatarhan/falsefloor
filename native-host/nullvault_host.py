@@ -27,6 +27,7 @@ if __package__ in (None, ""):
 import nullvault_backups as backups  # noqa: E402
 import nullvault_clipboard as clipboard  # noqa: E402
 import nullvault_external as external  # noqa: E402
+import nullvault_platform as platform_ops  # noqa: E402
 import nullvault_txn as txn  # noqa: E402
 from nullvault_txn import CONTAINER_SIZES, MAX_CHUNK_BYTES, open_secure  # noqa: E402
 
@@ -246,12 +247,18 @@ def run_touchid(args, stdin_text=None, stdin_bytes=None, timeout=60):
         return {"ok": False, "error": str(exc)}
 
 
-def clear_biometrics_silent():
-    if sys.platform == "darwin" and os.path.exists(TOUCHID_BIN) and not os.path.islink(TOUCHID_BIN):
-        try:
-            subprocess.run([TOUCHID_BIN, "clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-        except Exception:
-            pass
+def clear_biometrics_silent(vault_dir=None):
+    if sys.platform == "darwin":
+        if os.path.exists(TOUCHID_BIN) and not os.path.islink(TOUCHID_BIN):
+            try:
+                subprocess.run([TOUCHID_BIN, "clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except Exception:
+                pass
+        return
+    try:
+        platform_ops.bio_clear(vault_dir=vault_dir or platform_ops.default_vault_dir())
+    except Exception:
+        pass
 
 
 def setup_binary_stdio():
@@ -335,15 +342,31 @@ def read_device_key_blob(path=None):
         parsed = json.loads(raw.decode("utf-8"))
     except Exception as exc:
         raise MalformedDeviceKey(str(exc))
-    for field in ("seKeyB64", "peerPubB64"):
-        value = parsed.get(field) if isinstance(parsed, dict) else None
-        if not isinstance(value, str) or not value:
-            raise MalformedDeviceKey(f"Missing {field}")
-        try:
-            base64.b64decode(value, validate=True)
-        except ValueError as exc:
-            raise MalformedDeviceKey(f"Invalid {field}") from exc
+    try:
+        platform_ops.validate_device_blob(parsed)
+    except ValueError as exc:
+        raise MalformedDeviceKey(str(exc)) from exc
     return raw
+
+
+def _cleanup_device_key_blob(raw):
+    """Remove external TPM key state tied to a device-key blob (no-op elsewhere)."""
+    if not raw:
+        return
+    try:
+        platform_ops.device_key_cleanup(raw)
+    except Exception:
+        pass
+
+
+def _cleanup_device_key_path(path):
+    if not path or not os.path.isfile(path) or os.path.islink(path):
+        return
+    try:
+        raw = read_device_key_blob(path)
+    except (MalformedDeviceKey, OSError, ValueError):
+        return
+    _cleanup_device_key_blob(raw)
 
 
 def compute_revision(path):
@@ -408,6 +431,16 @@ def _key_digest(path):
     return hashlib.sha256(blob).hexdigest() if blob else None
 
 
+def _remove_txn_artifacts(vault_dir, txid):
+    """Remove transaction artifacts, deleting any persisted Windows TPM key first."""
+    try:
+        staged = txn.txn_device_key_staged(vault_dir, txid)
+    except (ValueError, OSError):
+        staged = None
+    _cleanup_device_key_path(staged)
+    txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
+
+
 def _finish_pending(vault_dir, vault_path):
     """The atomic vault rename decides which key must be active after a crash."""
     journal = os.path.join(vault_dir, ".pending")
@@ -432,16 +465,24 @@ def _finish_pending(vault_dir, vault_path):
             staged = txn.txn_device_key_staged(vault_dir, txid)
             digest = record["key_digest"]
             if digest and _key_digest(staged) == digest:
+                replaced = None
+                if os.path.isfile(key) and not os.path.islink(key):
+                    try:
+                        replaced = read_device_key_blob(key)
+                    except MalformedDeviceKey:
+                        replaced = None
                 os.replace(staged, key)
+                _cleanup_device_key_blob(replaced)
             elif not digest or _key_digest(key) != digest:
                 raise ValueError("Cannot recover matching device key")
         elif action == "clear":
+            _cleanup_device_key_path(key)
             shred_and_remove(key)
             if os.path.lexists(key):
                 raise OSError("Could not clear device key")
         if record.get("panic"):
             shred_and_remove(retired)
-            clear_biometrics_silent()
+            clear_biometrics_silent(vault_dir)
             disarm_watchdog()
             try:
                 clipboard.clear_armed_clipboard(vault_dir, force=True)
@@ -651,7 +692,7 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": "Missing expectedRevision"}
         current = compute_revision(vault_path)
         if current != req["expectedRevision"]:
-            txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
+            _remove_txn_artifacts(vault_dir, txid)
             return {"ok": False, "error": "Stale revision", "revision": current}
 
         rec = txn.load_txn_state(vault_dir, txid) or {}
@@ -692,14 +733,14 @@ def _handle_locked(req, vault_dir, vault_path):
             _finish_pending(vault_dir, vault_path)
         else:
             txn.sync_dir(vault_dir)
-        txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
+        _remove_txn_artifacts(vault_dir, txid)
         return {"ok": True, "vaultPath": vault_path, "revision": new_rev, "transactionId": txid}
 
     if cmd == "write_abort":
         txid, err = _require_txid(req)
         if err:
             return err
-        txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
+        _remove_txn_artifacts(vault_dir, txid)
         return {"ok": True, "transactionId": txid}
 
     if cmd == "shred_delete":
@@ -711,17 +752,18 @@ def _handle_locked(req, vault_dir, vault_path):
         shred_and_remove(vault_path)
         if os.path.lexists(vault_path):
             raise OSError("Could not remove vault")
-        clear_biometrics_silent()
+        clear_biometrics_silent(vault_dir)
         disarm_watchdog()
         try:
             clipboard.clear_armed_clipboard(vault_dir, force=True)
         except (OSError, ValueError, clipboard.ClipboardError):
             pass
         for path in (state_path, state_path + ".tmp", device_key_path, device_key_staged):
+            _cleanup_device_key_path(path)
             shred_and_remove(path)
         for name in os.listdir(txn.get_txn_dir(vault_dir)):
             if name.endswith(".json") and txn.is_valid_txid(name[:-5]):
-                txn.remove_txn_artifacts(vault_dir, name[:-5], shred_file_in_place)
+                _remove_txn_artifacts(vault_dir, name[:-5])
         txn.sync_dir(vault_dir)
         return {"ok": True, "revision": None}
 
@@ -787,6 +829,8 @@ def _handle_locked(req, vault_dir, vault_path):
         return {"ok": True, "cleared": bool(cleared)}
 
     if cmd == "bio_status":
+        if sys.platform != "darwin":
+            return platform_ops.bio_status(vault_dir=vault_dir)
         res = run_touchid(["check"], timeout=10)
         return {
             "ok": True,
@@ -797,6 +841,8 @@ def _handle_locked(req, vault_dir, vault_path):
         }
 
     if cmd == "bio_verify_entry":
+        if sys.platform != "darwin":
+            return platform_ops.bio_verify_entry()
         res = run_touchid(["verify-entry"], timeout=60)
         verified = res.get("ok") is True and res.get("verified") is True
         return {"ok": verified, "verified": verified}
@@ -805,12 +851,18 @@ def _handle_locked(req, vault_dir, vault_path):
         secret = req.get("secret")
         if not secret or not isinstance(secret, str):
             return {"ok": False, "error": "Invalid password"}
+        if sys.platform != "darwin":
+            return platform_ops.bio_enroll(secret, vault_dir=vault_dir)
         return run_touchid(["enroll"], stdin_text=secret, timeout=60)
 
     if cmd == "bio_unlock":
+        if sys.platform != "darwin":
+            return platform_ops.bio_unlock(vault_dir=vault_dir)
         return run_touchid(["unlock"], timeout=60)
 
     if cmd == "bio_clear":
+        if sys.platform != "darwin":
+            return platform_ops.bio_clear(vault_dir=vault_dir)
         clear_biometrics_silent()
         return {"ok": True}
 
@@ -821,6 +873,8 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": f"Malformed device key: {exc}"}
         if not raw_blob:
             return {"ok": False, "error": "Device key not found."}
+        if sys.platform != "darwin":
+            return platform_ops.quick_unlock_combined(raw_blob, vault_dir=vault_dir)
         return run_touchid(["bio-se-unlock"], stdin_bytes=raw_blob, timeout=90)
 
     if cmd == "se_status":
@@ -833,7 +887,14 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": f"Malformed device key: {exc}"}
         except OSError as exc:
             return {"ok": False, "error": f"Device key unreadable: {exc}"}
-        if sys.platform != "darwin" or not os.path.exists(TOUCHID_BIN) or os.path.islink(TOUCHID_BIN):
+        if sys.platform != "darwin":
+            status = platform_ops.device_bind_status()
+            return {
+                "ok": True,
+                "available": bool(status.get("ok") and status.get("available")),
+                "enabled": exists,
+            }
+        if not os.path.exists(TOUCHID_BIN) or os.path.islink(TOUCHID_BIN):
             return {"ok": True, "available": False, "enabled": exists}
         res = run_touchid(["se-check"], timeout=10)
         return {
@@ -848,12 +909,25 @@ def _handle_locked(req, vault_dir, vault_path):
             return err
         if txn.load_txn_state(vault_dir, txid) is not None:
             return {"ok": False, "error": "Transaction already started"}
-        res = run_touchid(["se-create"], timeout=90)
-        if not res.get("ok") or not res.get("secret") or not isinstance(res.get("blob"), dict):
+        if sys.platform == "darwin":
+            res = run_touchid(["se-create"], timeout=90)
+            secret_ok = bool(res.get("ok") and res.get("secret") and isinstance(res.get("blob"), dict))
+            unavailable = "Could not create Secure Enclave key."
+        else:
+            res = platform_ops.device_bind_create()
+            unavailable = "Could not create TPM device key."
+            secret_ok = False
+            if (res.get("ok") and isinstance(res.get("secret"), str) and res.get("secret")
+                    and isinstance(res.get("blob"), dict)):
+                try:
+                    secret_ok = len(base64.b64decode(res["secret"], validate=True)) == 32
+                except (ValueError, TypeError):
+                    secret_ok = False
+        if not secret_ok:
             return {
                 "ok": False,
                 "cancelled": bool(res.get("cancelled")),
-                "error": res.get("error") or "Could not create Secure Enclave key.",
+                "error": res.get("error") or unavailable,
                 "transactionId": txid,
             }
         tx_dk_staged = txn.txn_device_key_staged(vault_dir, txid)
@@ -878,7 +952,7 @@ def _handle_locked(req, vault_dir, vault_path):
         txid, err = _require_txid(req)
         if err:
             return err
-        txn.remove_txn_artifacts(vault_dir, txid, shred_file_in_place)
+        _remove_txn_artifacts(vault_dir, txid)
         return {"ok": True, "transactionId": txid}
 
     if cmd == "se_derive":
@@ -888,6 +962,8 @@ def _handle_locked(req, vault_dir, vault_path):
             return {"ok": False, "error": f"Malformed device key: {exc}"}
         if not raw_blob:
             return {"ok": False, "error": "Device key not found."}
+        if sys.platform != "darwin":
+            return platform_ops.device_bind_derive(raw_blob)
         return run_touchid(["se-derive"], stdin_bytes=raw_blob, timeout=90)
 
     if cmd == "se_clear":

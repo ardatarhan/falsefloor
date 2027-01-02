@@ -21,6 +21,21 @@ if [[ "$(uname)" == "Darwin" ]] && [[ -f "$SCRIPT_DIR/touchid_helper.swift" ]]; 
   else
     echo "[..] swiftc not installed; skipping Touch ID helper (Falsefloor still works without it)."
   fi
+else
+  # Linux: optional platform quick unlock (System keyring) and TPM 2.0 binding.
+  # Both features stay disabled with explicit errors when these tools are missing.
+  if command -v secret-tool >/dev/null 2>&1; then
+    echo "[OK] System keyring quick unlock available (secret-tool)."
+  else
+    echo "[..] secret-tool not installed; System keyring quick unlock stays disabled."
+    echo "     Install: sudo apt install libsecret-tools   (or: sudo dnf install libsecret)"
+  fi
+  if command -v tpm2_createprimary >/dev/null 2>&1 && [[ -e /dev/tpmrm0 || -e /dev/tpm0 ]]; then
+    echo "[OK] TPM 2.0 device binding available (tpm2-tools)."
+  else
+    echo "[..] tpm2-tools or a TPM device (/dev/tpmrm0, /dev/tpm0) not found; TPM binding stays disabled."
+    echo "     Install: sudo apt install tpm2-tools   (or: sudo dnf install tpm2-tools)"
+  fi
 fi
 
 CHROME_EXT_ID="${1:-}"
