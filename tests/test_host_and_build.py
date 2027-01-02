@@ -99,10 +99,20 @@ def test_build_and_security_manifests():
         assert m["manifest_version"] == 3
         assert "cookies" in m["permissions"], "Must include cookies permission"
         assert "idle" in m["permissions"], "Must include idle permission"
+        assert "contextMenus" in m["permissions"], "Must include contextMenus permission"
+        assert m.get("omnibox", {}).get("keyword") == "ff", "Must register omnibox keyword ff"
+        if target == "firefox":
+            sidebar = m.get("sidebar_action", {})
+            assert sidebar.get("default_panel") == "src/sidebar.html", "Firefox sidebar_action default_panel missing"
+            assert sidebar.get("default_title"), "Firefox sidebar_action default_title missing"
+            assert sidebar.get("default_icon"), "Firefox sidebar_action default_icon missing"
+        else:
+            assert m.get("side_panel", {}).get("default_path") == "src/sidebar.html", "Chrome side_panel default_path missing"
+            assert "sidePanel" in m["permissions"], "Chrome must include sidePanel permission"
         assert "content_scripts" not in m, "Must have ZERO content_scripts"
         csp = m["content_security_policy"]["extension_pages"]
         assert "connect-src 'none'" in csp, "CSP must block all network connections"
-        for req_file in ("src/autolock.js", "src/ghost.js", "src/totp.js", "src/totp-autofill-overlay.js", "src/login-autofill-overlay.js", "src/webauthn.js", "src/passkey-page-hook.js", "src/passkey-bridge.js", "src/brand-icons.js", "src/widgets.js", "src/importers.js", "src/vendor/hash-wasm-argon2.umd.min.js", "src/vendor/hash-wasm.LICENSE", "src/import.html", "src/import.js", "src/import.css", "src/theme-boot.js", "src/scanner.html", "src/scanner.js", "src/scanner.css", "src/screen-qr-overlay.js"):
+        for req_file in ("src/autolock.js", "src/ghost.js", "src/totp.js", "src/totp-autofill-overlay.js", "src/login-autofill-overlay.js", "src/webauthn.js", "src/passkey-page-hook.js", "src/passkey-bridge.js", "src/brand-icons.js", "src/widgets.js", "src/importers.js", "src/search.js", "src/handlers/quick-access.js", "src/sidebar.html", "src/sidebar.js", "src/sidebar.css", "src/vendor/hash-wasm-argon2.umd.min.js", "src/vendor/hash-wasm.LICENSE", "src/import.html", "src/import.js", "src/import.css", "src/theme-boot.js", "src/scanner.html", "src/scanner.js", "src/scanner.css", "src/screen-qr-overlay.js"):
             assert os.path.exists(os.path.join(ROOT, "dist", target, req_file)), f"Missing {req_file}"
     print("[PASS] Build & zero-network manifest security checks")
 

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="gold">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Falsefloor — Quick access</title>
+  <link rel="icon" href="../icons/icon48.png" />
+  <script src="theme-boot.js"></script>
+  <link rel="stylesheet" href="sidebar.css" />
+</head>
+<body>
+  <div id="sb-app">
+    <header class="sb-head">
+      <div class="sb-brand">
+        <span class="sb-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.5L20.5 8L12 12.5L3.5 8Z"/><path d="M3.5 13L12 17.5L20.5 13"/><path d="M6.5 17.8L12 20.7L17.5 17.8"/>
+          </svg>
+        </span>
+        <h1>Quick access</h1>
+      </div>
+      <button id="sb-lock" type="button" class="sb-icon-btn hidden" title="Lock vault" aria-label="Lock vault">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+        </svg>
+      </button>
+    </header>
+
+    <form id="sb-search-form" class="sb-search" role="search">
+      <span class="sb-search-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>
+        </svg>
+      </span>
+      <input id="sb-search" type="search" placeholder="Search vault" aria-label="Search vault" autocomplete="off" spellcheck="false" />
+      <button id="sb-clear" type="button" class="sb-clear hidden" title="Clear" aria-label="Clear">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </form>
+
+    <main class="sb-main">
+      <section id="sb-locked" class="sb-state hidden">
+        <div class="sb-state-art" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+          </svg>
+        </div>
+        <div class="sb-state-title">Vault locked</div>
+        <p class="sb-state-text">Unlock to search your vault.</p>
+        <button id="sb-unlock" type="button" class="sb-btn sb-btn-primary">Unlock vault</button>
+      </section>
+
+      <section id="sb-empty" class="sb-state hidden">
+        <p id="sb-empty-text" class="sb-state-text">Type to search your vault</p>
+      </section>
+
+      <div id="sb-list-wrap" class="hidden">
+        <p id="sb-count" class="sb-count" role="status" aria-live="polite"></p>
+        <ul id="sb-results" class="sb-results" aria-label="Search vault"></ul>
+      </div>
+    </main>
+
+    <div id="sb-toast" class="sb-toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="sidebar.js"></script>
+</body>
+</html>
